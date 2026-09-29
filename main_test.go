@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	htmlparser "golang.org/x/net/html"
+)
 
 func TestIsVideo(t *testing.T) {
 	tests := []struct {
@@ -39,6 +44,20 @@ func TestInfostudJobLinksExcludeNavigation(t *testing.T) {
 	}
 	if !isExternalJobLink(endpoint, "/posao/software-engineer/example-company/123456") {
 		t.Fatal("job detail link should be treated as a job ad")
+	}
+}
+
+func TestParseJobHTML(t *testing.T) {
+	document, err := htmlparser.Parse(strings.NewReader(`
+		<a href="/oglasi-za-posao/it?page=2">Next page</a>
+		<a href="/posao/software-engineer/acme/123">Software Engineer</a>
+	`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	articles := parseJobHTML(document, FeedSource{Name: "Infostud · IT jobs"}, "https://poslovi.infostud.com/oglasi-za-posao/it")
+	if len(articles) != 1 || articles[0].Title != "Software Engineer" {
+		t.Fatalf("parsed jobs = %#v, want one job detail", articles)
 	}
 }
 

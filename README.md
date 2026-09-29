@@ -8,13 +8,13 @@ A small, fast RSS and Atom aggregator for the feeds in `allinfosecnews_sources.o
 go run .
 ```
 
-Open http://localhost:8080. The first load fetches all sources concurrently, keeps the newest 150 stories, and silently skips unavailable feeds.
+Open http://localhost:8080. Sources are fetched concurrently, successful results appear as they arrive, and the newest 150 stories are kept in memory. The status line reports unavailable sources instead of hiding fetch failures.
 
 Configuration:
 
 - `ADDR=:8080` changes the listen address.
 - `OPML_FILE=path/to/sources.opml` selects another OPML file.
 
-The **Refresh feeds** button starts a fresh fetch. Feed contents are fetched on startup and held in memory; no database or credentials are needed.
+The **Refresh feeds** button starts a fresh fetch. Feed contents are fetched on startup and held in memory; no database or credentials are needed. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 
 The Jobs column combines job listings from the OPML jobs source and Infostud IT jobs. Infostud is fetched from its public search page and kept separate from the RSS news columns.

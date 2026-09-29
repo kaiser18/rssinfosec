@@ -9,9 +9,11 @@ import (
 	"net/http"
 	neturl "net/url"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	htmlparser "golang.org/x/net/html"
@@ -20,14 +22,22 @@ import (
 type FeedSource struct {
 	Name string
 	URL  string
+	Kind SourceKind
 }
+
+type SourceKind string
+
+const (
+	RSSSource SourceKind = "rss"
+	JobSource SourceKind = "jobs"
+)
 
 type Article struct {
 	Title       string
 	URL         string
 	Source      string
 	Published   time.Time
-	Description template.HTML
+	Description string
 	IsVideo     bool
 	IsJob       bool
 }
@@ -39,6 +49,7 @@ type PageData struct {
 	Videos   []Article
 	Updated  time.Time
 	Sources  int
+	Failed   int
 	Loading  bool
 }
 
@@ -50,6 +61,12 @@ type App struct {
 	articles   []Article
 	updated    time.Time
 	loading    bool
+	failed     int
+}
+
+type fetchResult struct {
+	articles []Article
+	err      error
 }
 
 type opml struct {
@@ -109,11 +126,13 @@ func main() {
 	app := &App{
 		sources: sources,
 		jobSources: []FeedSource{
-			{Name: "Infostud · IT jobs", URL: "https://poslovi.infostud.com/oglasi-za-posao/it"},
+			{Name: "Infostud · IT jobs", URL: "https://poslovi.infostud.com/oglasi-za-posao/it", Kind: JobSource},
 		},
 		client: &http.Client{Timeout: 12 * time.Second},
 	}
-	go app.refresh(context.Background())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go app.refresh(ctx)
 	tmpl := template.Must(template.New("index.html").Funcs(template.FuncMap{
 		"relativeTime": relativeTime,
 		"formatDate": func(t time.Time) string {
@@ -123,7 +142,6 @@ func main() {
 			return t.Format("02 Jan 2006 · 15:04")
 		},
 	}).ParseFiles("templates/index.html"))
-
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", app.indexHandler(tmpl))
 	mux.HandleFunc("/refresh", app.refreshHandler)
@@ -132,8 +150,19 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+	server := &http.Server{Addr: addr, Handler: logging(mux)}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("server shutdown: %v", err)
+		}
+	}()
 	log.Printf("rssinfosec listening on http://localhost%s (%d sources)", addr, len(sources))
-	log.Fatal(http.ListenAndServe(addr, logging(mux)))
+	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
 }
 
 func loadSources(path string) ([]FeedSource, error) {
@@ -156,7 +185,11 @@ func loadSources(path string) ([]FeedSource, error) {
 		if name == "" {
 			name = strings.TrimSpace(outline.Text)
 		}
-		sources = append(sources, FeedSource{Name: name, URL: url})
+		kind := RSSSource
+		if isJobsFeed(FeedSource{Name: name, URL: url}) {
+			kind = JobSource
+		}
+		sources = append(sources, FeedSource{Name: name, URL: url, Kind: kind})
 		seen[url] = true
 	}
 	return sources, nil
@@ -173,13 +206,14 @@ func (a *App) refresh(ctx context.Context) {
 	defer func() { a.mu.Lock(); a.loading = false; a.mu.Unlock() }()
 
 	jobs := make(chan FeedSource)
-	results := make(chan []Article)
+	results := make(chan fetchResult)
 	feedSources := append(append([]FeedSource(nil), a.sources...), a.jobSources...)
 	var workers sync.WaitGroup
 	for i := 0; i < 16; i++ {
 		workers.Go(func() {
 			for source := range jobs {
-				results <- a.fetchFeed(ctx, source)
+				articles, err := a.fetchFeed(ctx, source)
+				results <- fetchResult{articles: articles, err: err}
 			}
 		})
 	}
@@ -192,39 +226,49 @@ func (a *App) refresh(ctx context.Context) {
 		close(results)
 	}()
 	var all []Article
-	for articles := range results {
-		all = append(all, articles...)
-	}
-	sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
-	if len(all) > 150 {
-		all = all[:150]
+	failed := 0
+	for result := range results {
+		if result.err != nil {
+			failed++
+			continue
+		}
+		all = append(all, result.articles...)
+		sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
+		if len(all) > 150 {
+			all = all[:150]
+		}
+		a.mu.Lock()
+		a.articles = append([]Article(nil), all...)
+		a.failed = failed
+		a.updated = time.Now()
+		a.mu.Unlock()
 	}
 	a.mu.Lock()
-	a.articles = all
+	a.failed = failed
 	a.updated = time.Now()
 	a.mu.Unlock()
 }
 
-func (a *App) fetchFeed(ctx context.Context, source FeedSource) []Article {
-	if isJobsFeed(source) {
+func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, error) {
+	if source.Kind == JobSource {
 		return a.fetchJobs(ctx, source)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL, nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "rssinfosec/1.0 (+https://localhost)")
 	response, err := a.client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil
+		return nil, fmt.Errorf("%s returned HTTP %d", source.URL, response.StatusCode)
 	}
 	var document feedDocument
 	if err := xml.NewDecoder(response.Body).Decode(&document); err != nil {
-		return nil
+		return nil, fmt.Errorf("parse %s: %w", source.URL, err)
 	}
 	var articles []Article
 	for _, item := range document.Items {
@@ -267,17 +311,17 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) []Article {
 		}
 		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, Published: parseDate(entry.Updated), Description: safeDescription(text), IsVideo: isVideo(entry.Title, url, text, videoLink)})
 	}
-	return articles
+	return articles, nil
 }
 
-func (a *App) fetchJobs(ctx context.Context, source FeedSource) []Article {
+func (a *App) fetchJobs(ctx context.Context, source FeedSource) ([]Article, error) {
 	endpoint := source.URL
 	if strings.Contains(strings.ToLower(source.URL), "isecjobs") || strings.Contains(strings.ToLower(source.Name), "isecjobs") {
 		endpoint = "https://foorilla.com/hiring/jobs/"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	req.Header.Set("User-Agent", "rssinfosec/1.0 (+https://localhost)")
 	if strings.Contains(endpoint, "foorilla.com") {
@@ -287,16 +331,20 @@ func (a *App) fetchJobs(ctx context.Context, source FeedSource) []Article {
 	}
 	response, err := a.client.Do(req)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil
+		return nil, fmt.Errorf("%s returned HTTP %d", endpoint, response.StatusCode)
 	}
 	document, err := htmlparser.Parse(response.Body)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("parse %s: %w", endpoint, err)
 	}
+	return parseJobHTML(document, source, endpoint), nil
+}
+
+func parseJobHTML(document *htmlparser.Node, source FeedSource, endpoint string) []Article {
 	baseURL, _ := neturl.Parse(endpoint)
 	var articles []Article
 	seen := make(map[string]bool)
@@ -384,12 +432,12 @@ func isJobsFeed(source FeedSource) bool {
 }
 
 func clean(value string) string { return strings.Join(strings.Fields(strings.TrimSpace(value)), " ") }
-func safeDescription(value string) template.HTML {
+func safeDescription(value string) string {
 	value = strings.TrimSpace(value)
 	if len(value) > 240 {
 		value = value[:240] + "…"
 	}
-	return template.HTML(template.HTMLEscapeString(value))
+	return value
 }
 func parseDate(value string) time.Time {
 	for _, layout := range []string{time.RFC3339, time.RFC1123Z, time.RFC1123, time.RFC822, time.RFC822Z, time.RFC3339Nano} {
@@ -441,7 +489,7 @@ func (a *App) indexHandler(tmpl *template.Template) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
 		jobs, newest, videos := pageSections(a.articles)
-		data := PageData{Articles: a.articles, Jobs: jobs, New: newest, Videos: videos, Updated: a.updated, Sources: len(a.sources), Loading: a.loading}
+		data := PageData{Articles: a.articles, Jobs: jobs, New: newest, Videos: videos, Updated: a.updated, Sources: len(a.sources) + len(a.jobSources), Failed: a.failed, Loading: a.loading}
 		a.mu.RUnlock()
 		if err := tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
 			http.Error(w, err.Error(), 500)
