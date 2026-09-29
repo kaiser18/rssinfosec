@@ -45,6 +45,7 @@
     <footer><span>INFOSEC/NEWS</span></footer>
     <script>
         (() => {
+            const feedRefreshInterval = 15 * 60 * 1000;
             const visibleCount = document.querySelector('[data-visible-count]');
             const batchSize = 20;
             let totalVisible = 0;
@@ -66,6 +67,7 @@
                 button.addEventListener('click', () => { visible += batchSize; render(); });
                 render();
             });
+            window.setInterval(() => window.location.reload(), feedRefreshInterval);
         })();
     </script>
 </body>

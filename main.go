@@ -133,6 +133,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go app.refresh(ctx)
+	go app.refreshLoop(ctx, 30*time.Minute)
 	tmpl := template.Must(template.New("index.html").Funcs(template.FuncMap{
 		"relativeTime": relativeTime,
 		"formatDate": func(t time.Time) string {
@@ -162,6 +163,19 @@ func main() {
 	log.Printf("rssinfosec listening on http://localhost%s (%d sources)", addr, len(sources))
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
+	}
+}
+
+func (a *App) refreshLoop(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			a.refresh(ctx)
+		case <-ctx.Done():
+			return
+		}
 	}
 }
 
