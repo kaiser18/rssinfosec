@@ -21,6 +21,8 @@ Configuration:
 - `LOG_LEVEL=debug|info|warn|error` controls log verbosity; info is the default.
 - `LOG_FILE=path/to/rssinfosec.log` overrides the default log file beside the database.
 
+See [.env.example](.env.example) for a complete local configuration example.
+
 ## Repository layout
 
 - `cmd/rssinfosec/` — executable entry point
@@ -59,3 +61,5 @@ docker run --rm -p 8080:8080 -v rssinfosec-data:/data rssinfosec
 ```
 
 The container writes logs to `/data/rssinfosec.log` by default. Configure rotation with `LOG_MAX_SIZE_MB`, `LOG_MAX_BACKUPS`, and `LOG_MAX_AGE_DAYS`.
+
+Deployment health checks should request `http://localhost:8080/health` and expect HTTP `200` with a JSON status payload.
