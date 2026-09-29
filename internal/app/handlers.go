@@ -9,6 +9,15 @@ import (
 	"time"
 )
 
+const (
+	rootRoute         = "/"
+	refreshRoute      = "/refresh"
+	healthRoute       = "/health"
+	sourcesAPIRoute   = "/api/sources"
+	articlesAPIRoute  = "/api/articles"
+	staticRoutePrefix = "/static/"
+)
+
 func (a *App) indexHandler(tmpl *template.Template) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data := a.buildPageData()

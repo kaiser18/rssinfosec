@@ -1,7 +1,7 @@
 .git
 node_modules
 *.db
-browser-tests
+tests/browser
 package.json
 package-lock.json
 Dockerfile

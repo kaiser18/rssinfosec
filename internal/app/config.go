@@ -22,6 +22,9 @@ type Config struct {
 	LogFormat             string
 	LogLevel              string
 	LogFile               string
+	LogMaxSizeMB          int
+	LogMaxBackups         int
+	LogMaxAgeDays         int
 }
 
 func loadConfig() (Config, error) {
@@ -40,6 +43,9 @@ func loadConfig() (Config, error) {
 		LogFormat:             os.Getenv("LOG_FORMAT"),
 		LogLevel:              os.Getenv("LOG_LEVEL"),
 		LogFile:               os.Getenv("LOG_FILE"),
+		LogMaxSizeMB:          50,
+		LogMaxBackups:         5,
+		LogMaxAgeDays:         30,
 	}
 	if config.OPMLPath == "" {
 		config.OPMLPath = "config/allinfosecnews_sources.opml"
@@ -55,6 +61,15 @@ func loadConfig() (Config, error) {
 	}
 	if config.LogFile == "" {
 		config.LogFile = filepath.Join(filepath.Dir(config.DBPath), "rssinfosec.log")
+	}
+	if value, err := strconv.Atoi(os.Getenv("LOG_MAX_SIZE_MB")); err == nil && value > 0 {
+		config.LogMaxSizeMB = value
+	}
+	if value, err := strconv.Atoi(os.Getenv("LOG_MAX_BACKUPS")); err == nil && value >= 0 {
+		config.LogMaxBackups = value
+	}
+	if value, err := strconv.Atoi(os.Getenv("LOG_MAX_AGE_DAYS")); err == nil && value > 0 {
+		config.LogMaxAgeDays = value
 	}
 	data, err := os.ReadFile(config.JobSourcesFile)
 	if err != nil {
@@ -75,6 +90,9 @@ func (c Config) Validate() error {
 	}
 	if c.HTTPTimeout <= 0 || c.SourceRefreshInterval <= 0 {
 		return fmt.Errorf("refresh intervals and HTTP timeout must be positive")
+	}
+	if c.LogMaxSizeMB < 1 || c.LogMaxBackups < 0 || c.LogMaxAgeDays < 1 {
+		return fmt.Errorf("log rotation settings are invalid")
 	}
 	for _, source := range c.JobSources {
 		if source.Name == "" || source.Kind != JobSource || source.Provider == "" {

@@ -85,12 +85,12 @@ func Run() {
 		},
 	}).ParseFiles("web/templates/index.html"))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", application.indexHandler(tmpl))
-	mux.HandleFunc("/refresh", application.refreshHandler)
-	mux.HandleFunc("/health", application.healthHandler)
-	mux.HandleFunc("/api/sources", application.sourcesAPIHandler)
-	mux.HandleFunc("/api/articles", application.articlesAPIHandler)
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
+	mux.HandleFunc(rootRoute, application.indexHandler(tmpl))
+	mux.HandleFunc(refreshRoute, application.refreshHandler)
+	mux.HandleFunc(healthRoute, application.healthHandler)
+	mux.HandleFunc(sourcesAPIRoute, application.sourcesAPIHandler)
+	mux.HandleFunc(articlesAPIRoute, application.articlesAPIHandler)
+	mux.Handle(staticRoutePrefix, http.StripPrefix(staticRoutePrefix, http.FileServer(http.Dir("web/static"))))
 	server := &http.Server{Addr: config.Addr, Handler: logging(mux)}
 	go func() {
 		<-ctx.Done()

@@ -1,11 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"strings"
+
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var logger = slog.Default()
@@ -21,10 +22,7 @@ func configureLogger(config Config) (func() error, error) {
 		level = slog.LevelError
 	}
 	options := &slog.HandlerOptions{Level: level}
-	file, err := os.OpenFile(config.LogFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
-	if err != nil {
-		return func() error { return nil }, fmt.Errorf("open log file: %w", err)
-	}
+	file := &lumberjack.Logger{Filename: config.LogFile, MaxSize: config.LogMaxSizeMB, MaxBackups: config.LogMaxBackups, MaxAge: config.LogMaxAgeDays, Compress: true}
 	output := io.MultiWriter(file, os.Stderr)
 	if strings.EqualFold(config.LogFormat, "json") {
 		logger = slog.New(slog.NewJSONHandler(output, options))

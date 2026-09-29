@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Run Go vet
+        run: go vet ./...
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install browser test dependencies
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Start application for browser tests
+        shell: bash
+        run: |
+          DB_PATH="$RUNNER_TEMP/rssinfosec.db" ADDR=:8090 FETCH_WORKERS=2 go run ./cmd/rssinfosec >"$RUNNER_TEMP/rssinfosec.log" 2>&1 &
+          APP_PID=$!
+          echo "$APP_PID" >"$RUNNER_TEMP/rssinfosec.pid"
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:8090/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/rssinfosec.log"
+          exit 1
+
+      - name: Run browser tests
+        env:
+          BASE_URL: http://localhost:8090
+        run: npm run test:browser
+
+      - name: Stop application
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/rssinfosec.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/rssinfosec.pid")" 2>/dev/null || true
+          fi
+
+      - name: Build Docker image
+        run: docker build --tag rssinfosec:ci .

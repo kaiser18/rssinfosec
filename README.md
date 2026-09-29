@@ -28,7 +28,7 @@ Configuration:
 - `web/templates/` — Go templates
 - `web/static/` — browser assets
 - `config/` — OPML and supplemental source configuration
-- `browser-tests/` — Playwright browser checks
+- `tests/browser/` — Playwright browser checks
 
 The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Articles and source health are persisted in SQLite. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 
@@ -45,6 +45,10 @@ npm run test:browser
 
 Use `BASE_URL=http://localhost:8080` to target another address.
 
+## Continuous Integration
+
+GitHub Actions runs `go test`, `go vet`, the Playwright browser checks, and the Docker image build on pushes and pull requests.
+
 ## Deployment
 
 Build and run with Docker, keeping the SQLite database in `/data`:
@@ -53,3 +57,5 @@ Build and run with Docker, keeping the SQLite database in `/data`:
 docker build -t rssinfosec .
 docker run --rm -p 8080:8080 -v rssinfosec-data:/data rssinfosec
 ```
+
+The container writes logs to `/data/rssinfosec.log` by default. Configure rotation with `LOG_MAX_SIZE_MB`, `LOG_MAX_BACKUPS`, and `LOG_MAX_AGE_DAYS`.
