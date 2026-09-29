@@ -96,6 +96,88 @@ h1 span {
   background: var(--orange);
   margin: 0 10px 2px;
 }
+.controls {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 34px 20px;
+}
+.filter-row,
+.source-refresh {
+  display: flex;
+  gap: 8px;
+}
+.search-input,
+.controls select,
+.clear-filters,
+.refresh-source {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  min-height: 38px;
+  padding: 9px 11px;
+  font:
+    11px Arial,
+    sans-serif;
+}
+.search-input {
+  min-width: 210px;
+}
+.clear-filters,
+.refresh-source {
+  cursor: pointer;
+  font-weight: bold;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.refresh-source {
+  border-color: var(--orange);
+  color: var(--orange);
+}
+.clear-filters:hover,
+.refresh-source:hover {
+  background: var(--orange);
+  color: var(--paper);
+}
+.health {
+  margin: 0 34px 20px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font:
+    11px Arial,
+    sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.health summary {
+  cursor: pointer;
+  padding: 12px 0;
+}
+.health ul {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 12px;
+}
+.health li {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  border-top: 1px solid var(--line);
+  padding: 9px 0;
+}
+.health li strong {
+  color: var(--ink);
+}
+.health li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.health p {
+  margin: 0;
+  padding: 0 0 12px;
+}
 .columns {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -249,6 +331,30 @@ footer span:first-child {
     align-items: start;
     gap: 8px;
     flex-direction: column;
+  }
+  .controls {
+    padding: 0 20px 17px;
+    flex-direction: column;
+  }
+  .filter-row,
+  .source-refresh {
+    flex-wrap: wrap;
+  }
+  .search-input,
+  .controls select,
+  .clear-filters,
+  .refresh-source {
+    flex: 1 1 45%;
+  }
+  .search-input {
+    min-width: 100%;
+  }
+  .source-refresh {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+  .health {
+    margin: 0 20px 17px;
   }
   .columns {
     grid-template-columns: 1fr;

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net/http"
 	neturl "net/url"
@@ -43,14 +45,24 @@ type Article struct {
 }
 
 type PageData struct {
-	Articles []Article
-	Jobs     []Article
-	New      []Article
-	Videos   []Article
-	Updated  time.Time
-	Sources  int
-	Failed   int
-	Loading  bool
+	Articles       []Article
+	Jobs           []Article
+	New            []Article
+	Videos         []Article
+	Updated        time.Time
+	Sources        int
+	Failed         int
+	SourceNames    []string
+	RefreshSources []FeedSource
+	FailedSources  []SourceHealth
+	Loading        bool
+}
+
+type SourceHealth struct {
+	Name    string
+	URL     string
+	Checked time.Time
+	Error   string
 }
 
 type App struct {
@@ -62,11 +74,24 @@ type App struct {
 	updated    time.Time
 	loading    bool
 	failed     int
+	health     map[string]SourceHealth
 }
 
 type fetchResult struct {
+	source   FeedSource
 	articles []Article
 	err      error
+}
+
+var feedEntities = map[string]string{
+	"nbsp":   "\u00a0",
+	"ndash":  "\u2013",
+	"mdash":  "\u2014",
+	"hellip": "\u2026",
+	"ldquo":  "\u201c",
+	"rdquo":  "\u201d",
+	"lsquo":  "\u2018",
+	"rsquo":  "\u2019",
 }
 
 type opml struct {
@@ -129,6 +154,7 @@ func main() {
 			{Name: "Infostud · IT jobs", URL: "https://poslovi.infostud.com/oglasi-za-posao/it", Kind: JobSource},
 		},
 		client: &http.Client{Timeout: 12 * time.Second},
+		health: make(map[string]SourceHealth),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -179,6 +205,46 @@ func (a *App) refreshLoop(ctx context.Context, interval time.Duration) {
 	}
 }
 
+func (a *App) sourceByURL(rawURL string) (FeedSource, bool) {
+	for _, source := range append(append([]FeedSource(nil), a.sources...), a.jobSources...) {
+		if source.URL == rawURL {
+			return source, true
+		}
+	}
+	return FeedSource{}, false
+}
+
+func (a *App) refreshSource(ctx context.Context, rawURL string) {
+	source, ok := a.sourceByURL(rawURL)
+	if !ok {
+		return
+	}
+	articles, err := a.fetchFeed(ctx, source)
+	health := SourceHealth{Name: source.Name, URL: source.URL, Checked: time.Now()}
+	if err != nil {
+		health.Error = err.Error()
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.health[source.URL] = health
+	if err != nil {
+		return
+	}
+	remaining := make([]Article, 0, len(a.articles)+len(articles))
+	for _, article := range a.articles {
+		if article.Source != source.Name {
+			remaining = append(remaining, article)
+		}
+	}
+	remaining = dedupeArticles(append(remaining, articles...))
+	sort.SliceStable(remaining, func(i, j int) bool { return remaining[i].Published.After(remaining[j].Published) })
+	if len(remaining) > 150 {
+		remaining = remaining[:150]
+	}
+	a.articles = remaining
+	a.updated = time.Now()
+}
+
 func loadSources(path string) ([]FeedSource, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -192,6 +258,9 @@ func loadSources(path string) ([]FeedSource, error) {
 	var sources []FeedSource
 	for _, outline := range document.Body.Outlines {
 		url := strings.TrimSpace(outline.URL)
+		if strings.Contains(strings.ToLower(url), "reddit.com/r/") && !strings.HasSuffix(strings.TrimRight(url, "/"), ".rss") {
+			url = strings.TrimRight(url, "/") + "/.rss"
+		}
 		if url == "" || seen[url] {
 			continue
 		}
@@ -227,7 +296,7 @@ func (a *App) refresh(ctx context.Context) {
 		workers.Go(func() {
 			for source := range jobs {
 				articles, err := a.fetchFeed(ctx, source)
-				results <- fetchResult{articles: articles, err: err}
+				results <- fetchResult{source: source, articles: articles, err: err}
 			}
 		})
 	}
@@ -242,17 +311,22 @@ func (a *App) refresh(ctx context.Context) {
 	var all []Article
 	failed := 0
 	for result := range results {
+		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now()}
 		if result.err != nil {
+			health.Error = result.err.Error()
 			failed++
-			continue
-		}
-		all = append(all, result.articles...)
-		sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
-		if len(all) > 150 {
-			all = all[:150]
+		} else {
+			all = dedupeArticles(append(all, result.articles...))
+			sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
+			if len(all) > 150 {
+				all = all[:150]
+			}
 		}
 		a.mu.Lock()
-		a.articles = append([]Article(nil), all...)
+		a.health[result.source.URL] = health
+		if result.err == nil {
+			a.articles = append([]Article(nil), all...)
+		}
 		a.failed = failed
 		a.updated = time.Now()
 		a.mu.Unlock()
@@ -261,6 +335,43 @@ func (a *App) refresh(ctx context.Context) {
 	a.failed = failed
 	a.updated = time.Now()
 	a.mu.Unlock()
+}
+
+func dedupeArticles(articles []Article) []Article {
+	seen := make(map[string]bool, len(articles))
+	unique := make([]Article, 0, len(articles))
+	for _, article := range articles {
+		key := canonicalURL(article.URL)
+		if key == "" {
+			key = strings.ToLower(article.Source + "\x00" + clean(article.Title))
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, article)
+	}
+	return unique
+}
+
+func canonicalURL(raw string) string {
+	parsed, err := neturl.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	parsed.Scheme = strings.ToLower(parsed.Scheme)
+	parsed.Host = strings.ToLower(parsed.Host)
+	parsed.Fragment = ""
+	query := parsed.Query()
+	for key := range query {
+		lower := strings.ToLower(key)
+		if strings.HasPrefix(lower, "utm_") || lower == "gclid" || lower == "fbclid" {
+			query.Del(key)
+		}
+	}
+	parsed.RawQuery = query.Encode()
+	parsed.Path = strings.TrimRight(parsed.Path, "/")
+	return parsed.String()
 }
 
 func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, error) {
@@ -280,8 +391,21 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s returned HTTP %d", source.URL, response.StatusCode)
 	}
-	var document feedDocument
-	if err := xml.NewDecoder(response.Body).Decode(&document); err != nil {
+	payload, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", source.URL, err)
+	}
+	if len(bytes.TrimSpace(payload)) == 0 {
+		return nil, fmt.Errorf("%s returned an empty response", source.URL)
+	}
+	if looksLikeHTML(payload) {
+		return nil, fmt.Errorf("%s returned HTML instead of RSS or Atom", source.URL)
+	}
+	document, err := decodeFeed(payload)
+	if err != nil {
+		if articles := parseMalformedFeed(payload, source); len(articles) > 0 {
+			return articles, nil
+		}
 		return nil, fmt.Errorf("parse %s: %w", source.URL, err)
 	}
 	var articles []Article
@@ -326,6 +450,80 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, Published: parseDate(entry.Updated), Description: safeDescription(text), IsVideo: isVideo(entry.Title, url, text, videoLink)})
 	}
 	return articles, nil
+}
+
+func looksLikeHTML(payload []byte) bool {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(payload, []byte("\xef\xbb\xbf")))
+	lower := bytes.ToLower(trimmed)
+	return bytes.HasPrefix(lower, []byte("<!doctype html")) || bytes.HasPrefix(lower, []byte("<html"))
+}
+
+func parseMalformedFeed(payload []byte, source FeedSource) []Article {
+	feedHTML := bytes.ReplaceAll(payload, []byte("<link>"), []byte("<feedlink>"))
+	feedHTML = bytes.ReplaceAll(feedHTML, []byte("</link>"), []byte("</feedlink>"))
+	document, err := htmlparser.Parse(bytes.NewReader(feedHTML))
+	if err != nil {
+		return nil
+	}
+	var articles []Article
+	walkHTML(document, func(node *htmlparser.Node) {
+		if node.Type != htmlparser.ElementNode || (node.Data != "item" && node.Data != "entry") {
+			return
+		}
+		title := clean(feedNodeText(node, "title"))
+		link := strings.TrimSpace(feedNodeText(node, "feedlink"))
+		if node.Data == "entry" {
+			link = feedNodeAttribute(node, "link", "href")
+		}
+		if title == "" || link == "" {
+			return
+		}
+		description := feedNodeText(node, "description")
+		if description == "" {
+			description = feedNodeText(node, "summary")
+		}
+		date := parseDate(feedNodeText(node, "pubdate"))
+		if date.IsZero() {
+			date = parseDate(feedNodeText(node, "updated"))
+		}
+		articles = append(articles, Article{Title: title, URL: link, Source: source.Name, Published: date, Description: safeDescription(description), IsVideo: isVideo(title, link, description, false)})
+	})
+	return dedupeArticles(articles)
+}
+
+func feedNodeAttribute(node *htmlparser.Node, element, name string) string {
+	var value string
+	walkHTML(node, func(child *htmlparser.Node) {
+		if value == "" && child.Type == htmlparser.ElementNode && child.Data == element {
+			value = attribute(child, name)
+		}
+	})
+	return value
+}
+
+func feedNodeText(node *htmlparser.Node, name string) string {
+	var result string
+	walkHTML(node, func(child *htmlparser.Node) {
+		if result == "" && child.Type == htmlparser.ElementNode && child.Data == name {
+			result = nodeText(child)
+		}
+	})
+	return result
+}
+
+func decodeFeed(payload []byte) (feedDocument, error) {
+	var document feedDocument
+	if err := xml.NewDecoder(bytes.NewReader(payload)).Decode(&document); err == nil {
+		return document, nil
+	}
+	var tolerant feedDocument
+	decoder := xml.NewDecoder(bytes.NewReader(payload))
+	decoder.Strict = false
+	decoder.Entity = feedEntities
+	if err := decoder.Decode(&tolerant); err != nil {
+		return feedDocument{}, err
+	}
+	return tolerant, nil
 }
 
 func (a *App) fetchJobs(ctx context.Context, source FeedSource) ([]Article, error) {
@@ -447,7 +645,10 @@ func isJobsFeed(source FeedSource) bool {
 
 func clean(value string) string { return strings.Join(strings.Fields(strings.TrimSpace(value)), " ") }
 func safeDescription(value string) string {
-	value = strings.TrimSpace(value)
+	if document, err := htmlparser.Parse(strings.NewReader(value)); err == nil {
+		value = nodeText(document)
+	}
+	value = clean(value)
 	if len(value) > 240 {
 		value = value[:240] + "…"
 	}
@@ -503,15 +704,46 @@ func (a *App) indexHandler(tmpl *template.Template) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		a.mu.RLock()
 		jobs, newest, videos := pageSections(a.articles)
-		data := PageData{Articles: a.articles, Jobs: jobs, New: newest, Videos: videos, Updated: a.updated, Sources: len(a.sources) + len(a.jobSources), Failed: a.failed, Loading: a.loading}
+		health := make([]SourceHealth, 0, a.failed)
+		for _, source := range a.health {
+			if source.Error != "" {
+				health = append(health, source)
+			}
+		}
+		sort.Slice(health, func(i, j int) bool { return health[i].Name < health[j].Name })
+		data := PageData{
+			Articles: a.articles, Jobs: jobs, New: newest, Videos: videos,
+			Updated: a.updated, Sources: len(a.sources) + len(a.jobSources), Failed: a.failed,
+			SourceNames: sourceNames(a.sources, a.jobSources), RefreshSources: append(append([]FeedSource(nil), a.sources...), a.jobSources...), FailedSources: health, Loading: a.loading,
+		}
 		a.mu.RUnlock()
 		if err := tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
 			http.Error(w, err.Error(), 500)
 		}
 	}
 }
+
+func sourceNames(groups ...[]FeedSource) []string {
+	seen := make(map[string]bool)
+	var names []string
+	for _, group := range groups {
+		for _, source := range group {
+			if !seen[source.Name] {
+				seen[source.Name] = true
+				names = append(names, source.Name)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
 func (a *App) refreshHandler(w http.ResponseWriter, r *http.Request) {
-	go a.refresh(context.Background())
+	if sourceURL := r.FormValue("source"); sourceURL != "" {
+		go a.refreshSource(context.Background(), sourceURL)
+	} else {
+		go a.refresh(context.Background())
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 func logging(next http.Handler) http.Handler {

@@ -24,6 +24,39 @@
             <div class="updated">{{if .Updated}}Updated {{.Updated.Format "15:04:05"}}{{else}}Connecting to
                 sources{{end}}</div>
         </section>
+        <section class="controls">
+            <div class="filter-row">
+                <input class="search-input" type="search" placeholder="Search stories" data-search>
+                <select data-kind-filter aria-label="Filter by type">
+                    <option value="">All types</option>
+                    <option value="news">News</option>
+                    <option value="video">Videos</option>
+                    <option value="job">Jobs</option>
+                </select>
+                <select data-source-filter aria-label="Filter by source">
+                    <option value="">All sources</option>
+                    {{range .SourceNames}}<option value="{{.}}">{{.}}</option>{{end}}
+                </select>
+                <select data-age-filter aria-label="Filter by date">
+                    <option value="">Any date</option>
+                    <option value="1">Last 24 hours</option>
+                    <option value="7">Last 7 days</option>
+                    <option value="30">Last 30 days</option>
+                </select>
+                <button class="clear-filters" type="button" data-clear-filters>Clear</button>
+            </div>
+            <form class="source-refresh" action="/refresh" method="post">
+                <select name="source" aria-label="Source to refresh">
+                    <option value="">Refresh one source</option>
+                    {{range .RefreshSources}}<option value="{{.URL}}">{{.Name}}</option>{{end}}
+                </select>
+                <button class="refresh-source" type="submit">Refresh source</button>
+            </form>
+        </section>
+        <details class="health">
+            <summary>Source health{{if .Failed}} · {{.Failed}} unavailable{{else}} · all responding{{end}}</summary>
+            {{if .FailedSources}}<ul>{{range .FailedSources}}<li><strong>{{.Name}}</strong><span>{{.Error}}</span></li>{{end}}</ul>{{else}}<p>No source failures recorded.</p>{{end}}
+        </details>
         <section class="columns">
             <section class="column">
                 <header class="column-head"><h2>New stories</h2><span>{{len .New}}</span></header>
@@ -47,6 +80,11 @@
         (() => {
             const feedRefreshInterval = 15 * 60 * 1000;
             const visibleCount = document.querySelector('[data-visible-count]');
+            const search = document.querySelector('[data-search]');
+            const kindFilter = document.querySelector('[data-kind-filter]');
+            const sourceFilter = document.querySelector('[data-source-filter]');
+            const ageFilter = document.querySelector('[data-age-filter]');
+            const clearFilters = document.querySelector('[data-clear-filters]');
             const batchSize = 20;
             let totalVisible = 0;
 
@@ -54,19 +92,36 @@
                 visibleCount.textContent = totalVisible;
             };
 
-            document.querySelectorAll('.column').forEach((column) => {
+            const matches = (story) => {
+                const query = search.value.trim().toLowerCase();
+                const age = Number(ageFilter.value);
+                const published = Number(story.dataset.published);
+                const ageMatch = !age || !published || (Date.now() / 1000 - published <= age * 86400);
+                return (!query || story.dataset.title.toLowerCase().includes(query) || story.dataset.source.toLowerCase().includes(query)) &&
+                    (!kindFilter.value || story.dataset.kind === kindFilter.value) &&
+                    (!sourceFilter.value || story.dataset.source === sourceFilter.value) && ageMatch;
+            };
+
+            const columns = [...document.querySelectorAll('.column')].map((column) => {
                 const stories = [...column.querySelectorAll('.story')];
                 const button = column.querySelector('[data-load-more]');
-                let visible = batchSize;
-                const render = () => {
-                    stories.forEach((story, index) => { story.hidden = index >= visible; });
-                    button.hidden = visible >= stories.length;
-                    totalVisible = [...document.querySelectorAll('.story:not([hidden])')].length;
-                    updateVisibleCount();
+                const state = { stories, button, visible: batchSize };
+                state.render = () => {
+                    const filtered = state.stories.filter(matches);
+                    state.stories.forEach((story) => { story.hidden = !filtered.includes(story) || filtered.indexOf(story) >= state.visible; });
+                    state.button.hidden = filtered.length <= state.visible;
                 };
-                button.addEventListener('click', () => { visible += batchSize; render(); });
-                render();
+                state.button.addEventListener('click', () => { state.visible += batchSize; state.render(); updateCount(); });
+                return state;
             });
+            const updateCount = () => {
+                totalVisible = document.querySelectorAll('.story:not([hidden])').length;
+                updateVisibleCount();
+            };
+            const renderFilters = () => { columns.forEach((column) => { column.visible = batchSize; column.render(); }); updateCount(); };
+            [search, kindFilter, sourceFilter, ageFilter].forEach((control) => control.addEventListener('input', renderFilters));
+            clearFilters.addEventListener('click', () => { search.value = ''; kindFilter.value = ''; sourceFilter.value = ''; ageFilter.value = ''; renderFilters(); });
+            renderFilters();
             window.setInterval(() => window.location.reload(), feedRefreshInterval);
         })();
     </script>
@@ -75,7 +130,7 @@
 </html>
 {{end}}
 
-{{define "story"}}<article class="story">
+{{define "story"}}<article class="story" data-title="{{.Title}}" data-source="{{.Source}}" data-published="{{.Published.Unix}}" data-kind="{{if .IsJob}}job{{else if .IsVideo}}video{{else}}news{{end}}">
     <div class="story-meta"><span>{{.Source}}</span><time datetime="{{.Published.Format "2006-01-02T15:04:05Z07:00"}}">{{relativeTime .Published}}</time></div>
     <h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Title}}</a></h3>
     {{if .Description}}<p>{{.Description}}</p>{{end}}
