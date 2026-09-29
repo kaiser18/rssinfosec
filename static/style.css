@@ -1,10 +1,11 @@
 :root {
-  --ink: #18211f;
-  --muted: #71807a;
-  --line: #d8dfd9;
-  --paper: #f5f6f1;
+  --ink: #edf2e8;
+  --muted: #9aa99e;
+  --line: #34403a;
+  --paper: #111715;
   --lime: #d8f56a;
-  --orange: #f47d4f;
+  --orange: #ff9971;
+  --story-text: #b9c5bb;
 }
 * {
   box-sizing: border-box;
@@ -134,7 +135,7 @@ h1 span {
   color: var(--orange);
 }
 .story p {
-  color: #57645f;
+  color: var(--story-text);
   font:
     14px/1.45 Arial,
     sans-serif;
@@ -194,7 +195,7 @@ footer span:first-child {
     flex-direction: column;
   }
   .refresh {
-    align-self: stretch;
+    width: 100%;
   }
   .status {
     padding: 17px 20px;
