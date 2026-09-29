@@ -36,9 +36,9 @@
     const state = { stories, button, visible: batchSize };
     state.render = () => {
       const filtered = state.stories.filter(matches);
+      const visibleStories = new Set(filtered.slice(0, state.visible));
       state.stories.forEach((story) => {
-        story.hidden =
-          !filtered.includes(story) || filtered.indexOf(story) >= state.visible;
+        story.hidden = !visibleStories.has(story);
       });
       state.button.hidden = filtered.length <= state.visible;
     };

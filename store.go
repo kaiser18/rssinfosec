@@ -33,10 +33,23 @@ func OpenStore(path string) (*Store, error) {
 			url TEXT PRIMARY KEY,
 			name TEXT NOT NULL,
 			checked INTEGER NOT NULL,
-			error TEXT NOT NULL
+			error TEXT NOT NULL,
+			duration_millis INTEGER NOT NULL DEFAULT 0,
+			consecutive_failures INTEGER NOT NULL DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS http_validators (
+			url TEXT PRIMARY KEY,
+			etag TEXT NOT NULL,
+			last_modified TEXT NOT NULL
 		);`); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create store schema: %w", err)
+	}
+	for _, statement := range []string{
+		`ALTER TABLE source_health ADD COLUMN duration_millis INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE source_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
+	} {
+		_, _ = db.Exec(statement)
 	}
 	return store, nil
 }
@@ -91,7 +104,7 @@ func (s *Store) ReplaceArticles(articles []Article) error {
 }
 
 func (s *Store) LoadHealth() (map[string]SourceHealth, error) {
-	rows, err := s.db.Query(`SELECT url, name, checked, error FROM source_health`)
+	rows, err := s.db.Query(`SELECT url, name, checked, error, duration_millis, consecutive_failures FROM source_health`)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +113,7 @@ func (s *Store) LoadHealth() (map[string]SourceHealth, error) {
 	for rows.Next() {
 		var source SourceHealth
 		var checked int64
-		if err := rows.Scan(&source.URL, &source.Name, &checked, &source.Error); err != nil {
+		if err := rows.Scan(&source.URL, &source.Name, &checked, &source.Error, &source.DurationMillis, &source.ConsecutiveFailures); err != nil {
 			return nil, err
 		}
 		source.Checked = time.Unix(checked, 0)
@@ -118,14 +131,55 @@ func (s *Store) ReplaceHealth(health map[string]SourceHealth) error {
 		transaction.Rollback()
 		return err
 	}
-	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error) VALUES (?, ?, ?, ?)`)
+	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error, duration_millis, consecutive_failures) VALUES (?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		transaction.Rollback()
 		return err
 	}
 	defer statement.Close()
 	for _, source := range health {
-		if _, err := statement.Exec(source.URL, source.Name, source.Checked.Unix(), source.Error); err != nil {
+		if _, err := statement.Exec(source.URL, source.Name, source.Checked.Unix(), source.Error, source.DurationMillis, source.ConsecutiveFailures); err != nil {
+			transaction.Rollback()
+			return err
+		}
+	}
+	return transaction.Commit()
+}
+
+func (s *Store) LoadValidators() (map[string]httpValidator, error) {
+	rows, err := s.db.Query(`SELECT url, etag, last_modified FROM http_validators`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	validators := make(map[string]httpValidator)
+	for rows.Next() {
+		var url, etag, lastModified string
+		if err := rows.Scan(&url, &etag, &lastModified); err != nil {
+			return nil, err
+		}
+		validators[url] = httpValidator{etag: etag, lastModified: lastModified}
+	}
+	return validators, rows.Err()
+}
+
+func (s *Store) ReplaceValidators(validators map[string]httpValidator) error {
+	transaction, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := transaction.Exec("DELETE FROM http_validators"); err != nil {
+		transaction.Rollback()
+		return err
+	}
+	statement, err := transaction.Prepare(`INSERT INTO http_validators (url, etag, last_modified) VALUES (?, ?, ?)`)
+	if err != nil {
+		transaction.Rollback()
+		return err
+	}
+	defer statement.Close()
+	for url, validator := range validators {
+		if _, err := statement.Exec(url, validator.etag, validator.lastModified); err != nil {
 			transaction.Rollback()
 			return err
 		}

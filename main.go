@@ -68,10 +68,12 @@ type PageData struct {
 }
 
 type SourceHealth struct {
-	Name    string
-	URL     string
-	Checked time.Time
-	Error   string
+	Name                string
+	URL                 string
+	Checked             time.Time
+	Error               string
+	DurationMillis      int64
+	ConsecutiveFailures int
 }
 
 type App struct {
@@ -86,6 +88,7 @@ type App struct {
 	health     map[string]SourceHealth
 	validators map[string]httpValidator
 	store      *Store
+	refreshing map[string]bool
 }
 
 type httpValidator struct {
@@ -97,6 +100,7 @@ type fetchResult struct {
 	source   FeedSource
 	articles []Article
 	err      error
+	duration time.Duration
 }
 
 var feedEntities = map[string]string{
@@ -182,6 +186,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	cachedValidators, err := store.LoadValidators()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	app := &App{
 		sources: sources,
@@ -191,7 +199,8 @@ func main() {
 		client:     &http.Client{Timeout: 12 * time.Second},
 		articles:   cachedArticles,
 		health:     cachedHealth,
-		validators: make(map[string]httpValidator),
+		validators: cachedValidators,
+		refreshing: make(map[string]bool),
 		store:      store,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -257,10 +266,27 @@ func (a *App) refreshSource(ctx context.Context, rawURL string) {
 	if !ok {
 		return
 	}
+	a.mu.Lock()
+	if a.loading || a.refreshing[source.URL] {
+		a.mu.Unlock()
+		return
+	}
+	a.refreshing[source.URL] = true
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.refreshing, source.URL)
+		a.mu.Unlock()
+	}()
+	started := time.Now()
 	articles, err := a.fetchFeed(ctx, source)
-	health := SourceHealth{Name: source.Name, URL: source.URL, Checked: time.Now()}
+	health := SourceHealth{Name: source.Name, URL: source.URL, Checked: time.Now(), DurationMillis: time.Since(started).Milliseconds()}
+	a.mu.RLock()
+	previous := a.health[source.URL]
+	a.mu.RUnlock()
 	if err != nil {
 		health.Error = err.Error()
+		health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
 	}
 	a.mu.Lock()
 	a.health[source.URL] = health
@@ -336,8 +362,9 @@ func (a *App) refresh(ctx context.Context) {
 	for i := 0; i < 16; i++ {
 		workers.Go(func() {
 			for source := range jobs {
+				started := time.Now()
 				articles, err := a.fetchFeed(ctx, source)
-				results <- fetchResult{source: source, articles: articles, err: err}
+				results <- fetchResult{source: source, articles: articles, err: err, duration: time.Since(started)}
 			}
 		})
 	}
@@ -354,11 +381,15 @@ func (a *App) refresh(ctx context.Context) {
 	a.mu.RUnlock()
 	failed := 0
 	for result := range results {
-		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now()}
+		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now(), DurationMillis: result.duration.Milliseconds()}
+		a.mu.RLock()
+		previous := a.health[result.source.URL]
+		a.mu.RUnlock()
 		if errors.Is(result.err, errNotModified) {
 			// Keep the cached articles when the server confirms they are unchanged.
 		} else if result.err != nil {
 			health.Error = result.err.Error()
+			health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
 			failed++
 		} else {
 			all = removeSourceArticles(all, result.source)
@@ -394,12 +425,19 @@ func (a *App) persist() {
 	for url, source := range a.health {
 		health[url] = source
 	}
+	validators := make(map[string]httpValidator, len(a.validators))
+	for url, validator := range a.validators {
+		validators[url] = validator
+	}
 	a.mu.RUnlock()
 	if err := a.store.ReplaceArticles(articles); err != nil {
 		log.Printf("persist articles: %v", err)
 	}
 	if err := a.store.ReplaceHealth(health); err != nil {
 		log.Printf("persist source health: %v", err)
+	}
+	if err := a.store.ReplaceValidators(validators); err != nil {
+		log.Printf("persist HTTP validators: %v", err)
 	}
 }
 
@@ -728,24 +766,28 @@ func pageSections(articles []Article) (jobs, newest, videos []Article) {
 
 func (a *App) indexHandler(tmpl *template.Template) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		a.mu.RLock()
-		jobs, newest, videos := pageSections(a.articles)
-		health := make([]SourceHealth, 0, a.failed)
-		for _, source := range a.health {
-			if source.Error != "" {
-				health = append(health, source)
-			}
-		}
-		sort.Slice(health, func(i, j int) bool { return health[i].Name < health[j].Name })
-		data := PageData{
-			Articles: a.articles, Jobs: jobs, New: newest, Videos: videos,
-			Updated: a.updated, Sources: len(a.sources) + len(a.jobSources), Failed: a.failed,
-			SourceNames: sourceNames(a.sources, a.jobSources), RefreshSources: append(append([]FeedSource(nil), a.sources...), a.jobSources...), FailedSources: health, Loading: a.loading,
-		}
-		a.mu.RUnlock()
+		data := a.buildPageData()
 		if err := tmpl.ExecuteTemplate(w, "index.html", data); err != nil {
 			http.Error(w, err.Error(), 500)
 		}
+	}
+}
+
+func (a *App) buildPageData() PageData {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	jobs, newest, videos := pageSections(a.articles)
+	health := make([]SourceHealth, 0, a.failed)
+	for _, source := range a.health {
+		if source.Error != "" {
+			health = append(health, source)
+		}
+	}
+	sort.Slice(health, func(i, j int) bool { return health[i].Name < health[j].Name })
+	return PageData{
+		Articles: a.articles, Jobs: jobs, New: newest, Videos: videos,
+		Updated: a.updated, Sources: len(a.sources) + len(a.jobSources), Failed: a.failed,
+		SourceNames: sourceNames(a.sources, a.jobSources), RefreshSources: append(append([]FeedSource(nil), a.sources...), a.jobSources...), FailedSources: health, Loading: a.loading,
 	}
 }
 

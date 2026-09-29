@@ -52,7 +52,7 @@
         </section>
         <details class="health">
             <summary>Source health{{if .Failed}} · {{.Failed}} unavailable{{else}} · all responding{{end}}</summary>
-            {{if .FailedSources}}<ul>{{range .FailedSources}}<li><strong>{{.Name}}</strong><span>{{.Error}}</span></li>{{end}}</ul>{{else}}<p>No source failures recorded.</p>{{end}}
+            {{if .FailedSources}}<ul>{{range .FailedSources}}<li><strong>{{.Name}}</strong><span>{{.Error}} · {{.DurationMillis}}ms · {{.ConsecutiveFailures}} failures</span></li>{{end}}</ul>{{else}}<p>No source failures recorded.</p>{{end}}
         </details>
         <section class="columns">
             <section class="column">
