@@ -90,7 +90,7 @@ func (a *App) articlesAPIHandler(w http.ResponseWriter, r *http.Request) {
 	a.mu.RLock()
 	articles := append([]Article(nil), a.articles...)
 	a.mu.RUnlock()
-	writeJSON(w, http.StatusOK, articles)
+	writeJSON(w, http.StatusOK, filterArticles(articles, r.URL.Query().Get("q"), r.URL.Query().Get("category"), r.URL.Query().Get("source")))
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

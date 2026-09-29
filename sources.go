@@ -30,7 +30,12 @@ func loadSources(path string) ([]FeedSource, error) {
 		if name == "" {
 			name = strings.TrimSpace(outline.Text)
 		}
-		sources = append(sources, FeedSource{Name: name, URL: url, Kind: sourceKind(name, url)})
+		kind := sourceKind(name, url)
+		provider := ""
+		if kind == JobSource {
+			provider = "foorilla"
+		}
+		sources = append(sources, FeedSource{Name: name, URL: url, Kind: kind, Provider: provider})
 		seen[url] = true
 	}
 	return sources, nil

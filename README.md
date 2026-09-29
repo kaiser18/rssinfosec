@@ -16,7 +16,19 @@ Configuration:
 - `OPML_FILE=path/to/sources.opml` selects another OPML file.
 - `DB_PATH=path/to/rssinfosec.db` changes the SQLite database location.
 - `FETCH_WORKERS=16` changes the maximum number of concurrent source fetches.
+- `JOB_SOURCES_FILE=job_sources.json` selects the supplemental job-source configuration.
 
 The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Articles and source health are persisted in SQLite. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 
 The Jobs column combines job listings from the OPML jobs source and Infostud IT jobs. Infostud is fetched from its public search page and kept separate from the RSS news columns.
+
+## Browser checks
+
+With the app running, install the browser test dependency and run:
+
+```sh
+npm install
+npm run test:browser
+```
+
+Use `BASE_URL=http://localhost:8080` to target another address.

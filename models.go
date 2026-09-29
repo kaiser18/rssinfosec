@@ -10,9 +10,10 @@ import (
 )
 
 type FeedSource struct {
-	Name string
-	URL  string
-	Kind SourceKind
+	Name     string
+	URL      string
+	Kind     SourceKind
+	Provider string
 }
 
 type SourceKind string

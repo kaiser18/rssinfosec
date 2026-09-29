@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -98,6 +99,33 @@ func TestRemoveSourceArticles(t *testing.T) {
 	}, FeedSource{Name: "Target", URL: "https://target.test/feed"})
 	if len(remaining) != 1 || remaining[0].Title != "Keep" {
 		t.Fatalf("removeSourceArticles() = %#v, want only the unrelated article", remaining)
+	}
+}
+
+func TestFilterArticles(t *testing.T) {
+	articles := []Article{
+		{Title: "Cloud security report", Source: "Example", Description: "Research", Category: NewsCategory},
+		{Title: "Security hiring", Source: "Jobs", Description: "Engineer role", Category: JobCategory},
+	}
+	filtered := filterArticles(articles, "cloud", "news", "Example")
+	if len(filtered) != 1 || filtered[0].Title != "Cloud security report" {
+		t.Fatalf("filterArticles() = %#v, want the matching article", filtered)
+	}
+}
+
+func TestAPIHandlers(t *testing.T) {
+	app := &App{articles: []Article{{Title: "Security story", Category: NewsCategory}}, health: map[string]SourceHealth{}}
+	request := httptest.NewRequest("GET", "/health", nil)
+	response := httptest.NewRecorder()
+	app.healthHandler(response, request)
+	if response.Code != 200 {
+		t.Fatalf("health status = %d, want 200", response.Code)
+	}
+	request = httptest.NewRequest("GET", "/api/articles?q=security", nil)
+	response = httptest.NewRecorder()
+	app.articlesAPIHandler(response, request)
+	if response.Code != 200 || !strings.Contains(response.Body.String(), "Security story") {
+		t.Fatalf("articles API response = %d %s", response.Code, response.Body.String())
 	}
 }
 

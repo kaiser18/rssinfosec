@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"fmt"
-	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -63,15 +62,22 @@ func OpenStore(path string) (*Store, error) {
 		return nil, fmt.Errorf("create store schema: %w", err)
 	}
 	if version < 1 {
-		for _, statement := range []string{
-			`ALTER TABLE source_health ADD COLUMN duration_millis INTEGER NOT NULL DEFAULT 0`,
-			`ALTER TABLE source_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
-			`ALTER TABLE source_health ADD COLUMN http_status INTEGER NOT NULL DEFAULT 0`,
-			`ALTER TABLE source_health ADD COLUMN last_success INTEGER NOT NULL DEFAULT 0`,
+		for column, definition := range map[string]string{
+			"duration_millis":      "INTEGER NOT NULL DEFAULT 0",
+			"consecutive_failures": "INTEGER NOT NULL DEFAULT 0",
+			"http_status":          "INTEGER NOT NULL DEFAULT 0",
+			"last_success":         "INTEGER NOT NULL DEFAULT 0",
 		} {
-			if _, err := db.Exec(statement); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			exists, err := tableHasColumn(db, "source_health", column)
+			if err != nil {
 				db.Close()
 				return nil, fmt.Errorf("migrate schema: %w", err)
+			}
+			if !exists {
+				if _, err := db.Exec("ALTER TABLE source_health ADD COLUMN " + column + " " + definition); err != nil {
+					db.Close()
+					return nil, fmt.Errorf("migrate schema: %w", err)
+				}
 			}
 		}
 		if _, err := db.Exec("UPDATE schema_version SET version = 1"); err != nil {
@@ -80,6 +86,27 @@ func OpenStore(path string) (*Store, error) {
 		}
 	}
 	return store, nil
+}
+
+func tableHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, dataType string
+		var notNull, primaryKey int
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -199,11 +226,7 @@ func (s *Store) ReplaceHealth(health map[string]SourceHealth) error {
 	if err != nil {
 		return err
 	}
-	if _, err := transaction.Exec("DELETE FROM source_health"); err != nil {
-		transaction.Rollback()
-		return err
-	}
-	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error, duration_millis, consecutive_failures, http_status, last_success) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error, duration_millis, consecutive_failures, http_status, last_success) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET name=excluded.name, checked=excluded.checked, error=excluded.error, duration_millis=excluded.duration_millis, consecutive_failures=excluded.consecutive_failures, http_status=excluded.http_status, last_success=excluded.last_success`)
 	if err != nil {
 		transaction.Rollback()
 		return err
@@ -240,11 +263,7 @@ func (s *Store) ReplaceValidators(validators map[string]httpValidator) error {
 	if err != nil {
 		return err
 	}
-	if _, err := transaction.Exec("DELETE FROM http_validators"); err != nil {
-		transaction.Rollback()
-		return err
-	}
-	statement, err := transaction.Prepare(`INSERT INTO http_validators (url, etag, last_modified) VALUES (?, ?, ?)`)
+	statement, err := transaction.Prepare(`INSERT INTO http_validators (url, etag, last_modified) VALUES (?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag=excluded.etag, last_modified=excluded.last_modified`)
 	if err != nil {
 		transaction.Rollback()
 		return err
@@ -257,4 +276,41 @@ func (s *Store) ReplaceValidators(validators map[string]httpValidator) error {
 		}
 	}
 	return transaction.Commit()
+}
+
+func (s *Store) PruneSources(allowed map[string]bool) error {
+	for _, table := range []string{"source_health", "http_validators"} {
+		rows, err := s.db.Query("SELECT url FROM " + table)
+		if err != nil {
+			return err
+		}
+		var stale []string
+		for rows.Next() {
+			var url string
+			if err := rows.Scan(&url); err != nil {
+				rows.Close()
+				return err
+			}
+			if !allowed[url] {
+				stale = append(stale, url)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		statement, err := s.db.Prepare("DELETE FROM " + table + " WHERE url = ?")
+		if err != nil {
+			return err
+		}
+		for _, url := range stale {
+			if _, err := statement.Exec(url); err != nil {
+				statement.Close()
+				return err
+			}
+		}
+		statement.Close()
+	}
+	return nil
 }

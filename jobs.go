@@ -21,7 +21,7 @@ type infostudJobParser struct{}
 func (a *App) fetchJobs(ctx context.Context, source FeedSource) ([]Article, error) {
 	endpoint := source.URL
 	parser := jobParser(infostudJobParser{})
-	if strings.Contains(strings.ToLower(source.URL), "isecjobs") || strings.Contains(strings.ToLower(source.Name), "isecjobs") {
+	if source.Provider == "foorilla" {
 		endpoint = "https://foorilla.com/hiring/jobs/"
 		parser = foorillaJobParser{}
 	}

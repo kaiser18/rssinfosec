@@ -7,33 +7,24 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 )
 
 func main() {
-	path := os.Getenv("OPML_FILE")
-	if path == "" {
-		path = "allinfosecnews_sources.opml"
-	}
-	sources, err := loadSources(path)
+	config, err := loadConfig()
 	if err != nil {
 		log.Fatal(err)
 	}
-	databasePath := os.Getenv("DB_PATH")
-	if databasePath == "" {
-		databasePath = "rssinfosec.db"
+	sources, err := loadSources(config.OPMLPath)
+	if err != nil {
+		log.Fatal(err)
 	}
-	store, err := OpenStore(databasePath)
+	store, err := OpenStore(config.DBPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer store.Close()
-	workerCount := 16
-	if configuredWorkers, parseErr := strconv.Atoi(os.Getenv("FETCH_WORKERS")); parseErr == nil && configuredWorkers > 0 {
-		workerCount = configuredWorkers
-	}
 	cachedArticles, err := store.LoadArticles()
 	if err != nil {
 		log.Fatal(err)
@@ -54,24 +45,29 @@ func main() {
 	}
 
 	app := &App{
-		sources: sources,
-		jobSources: []FeedSource{
-			{Name: "Infostud · IT jobs", URL: "https://poslovi.infostud.com/oglasi-za-posao/it", Kind: JobSource},
-		},
-		client:     &http.Client{Timeout: 12 * time.Second},
+		sources:    sources,
+		jobSources: config.JobSources,
+		client:     &http.Client{Timeout: config.HTTPTimeout},
 		articles:   cachedArticles,
 		health:     cachedHealth,
 		validators: cachedValidators,
 		refreshing: make(map[string]bool),
 		store:      store,
-		workers:    workerCount,
+		workers:    config.FetchWorkers,
 		failed:     failedSources,
+	}
+	allowedSources := make(map[string]bool, len(sources)+len(app.jobSources))
+	for _, source := range append(append([]FeedSource(nil), sources...), app.jobSources...) {
+		allowedSources[source.URL] = true
+	}
+	if err := store.PruneSources(allowedSources); err != nil {
+		log.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	app.ctx = ctx
 	go app.refresh(ctx)
-	go app.refreshLoop(ctx, 30*time.Minute)
+	go app.refreshLoop(ctx, config.SourceRefreshInterval)
 
 	tmpl := template.Must(template.New("index.html").Funcs(template.FuncMap{
 		"relativeTime": relativeTime,
@@ -89,11 +85,7 @@ func main() {
 	mux.HandleFunc("/api/sources", app.sourcesAPIHandler)
 	mux.HandleFunc("/api/articles", app.articlesAPIHandler)
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
-	addr := os.Getenv("ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-	server := &http.Server{Addr: addr, Handler: logging(mux)}
+	server := &http.Server{Addr: config.Addr, Handler: logging(mux)}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -102,7 +94,7 @@ func main() {
 			log.Printf("server shutdown: %v", err)
 		}
 	}()
-	log.Printf("rssinfosec listening on http://localhost%s (%d sources)", addr, len(sources))
+	log.Printf("rssinfosec listening on http://localhost%s (%d sources)", config.Addr, len(sources))
 	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}

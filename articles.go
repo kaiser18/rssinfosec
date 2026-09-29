@@ -86,3 +86,23 @@ func pageSections(articles []Article) (jobs, newest, videos []Article) {
 	}
 	return limitArticles(jobs, 12), newest, limitArticles(videos, 12)
 }
+
+func filterArticles(articles []Article, query, category, source string) []Article {
+	query = strings.ToLower(strings.TrimSpace(query))
+	category = strings.ToLower(strings.TrimSpace(category))
+	var filtered []Article
+	for _, article := range articles {
+		searchText := strings.ToLower(article.Title + " " + article.Source + " " + article.Description)
+		if query != "" && !strings.Contains(searchText, query) {
+			continue
+		}
+		if category != "" && string(article.Category) != category {
+			continue
+		}
+		if source != "" && article.Source != source {
+			continue
+		}
+		filtered = append(filtered, article)
+	}
+	return filtered
+}

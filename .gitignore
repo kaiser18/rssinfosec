@@ -1,2 +1,3 @@
 rssinfosec
 *.db
+node_modules/
