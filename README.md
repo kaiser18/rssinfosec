@@ -32,3 +32,12 @@ npm run test:browser
 ```
 
 Use `BASE_URL=http://localhost:8080` to target another address.
+
+## Deployment
+
+Build and run with Docker, keeping the SQLite database in `/data`:
+
+```sh
+docker build -t rssinfosec .
+docker run --rm -p 8080:8080 -v rssinfosec-data:/data rssinfosec
+```

@@ -37,6 +37,13 @@ try {
       .count();
     assert.ok(after > before);
   }
+  await page.locator("[data-clear-filters]").click();
+  await page.locator("[data-kind-filter]").selectOption("news");
+  assert.ok(
+    (await page.locator('.story[data-kind="news"]:not([hidden])').count()) > 0,
+  );
+  assert.ok((await page.locator(".health").count()) === 1);
+  assert.ok((await page.locator('[name="source"]').count()) === 1);
 
   console.log(`browser checks passed at ${baseURL}`);
 } finally {

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -52,5 +53,27 @@ func loadConfig() (Config, error) {
 	if err := json.Unmarshal(data, &config.JobSources); err != nil {
 		return Config{}, fmt.Errorf("parse job sources: %w", err)
 	}
+	if err := config.Validate(); err != nil {
+		return Config{}, err
+	}
 	return config, nil
+}
+
+func (c Config) Validate() error {
+	if c.FetchWorkers < 1 {
+		return fmt.Errorf("FETCH_WORKERS must be greater than zero")
+	}
+	if c.HTTPTimeout <= 0 || c.SourceRefreshInterval <= 0 {
+		return fmt.Errorf("refresh intervals and HTTP timeout must be positive")
+	}
+	for _, source := range c.JobSources {
+		if source.Name == "" || source.Kind != JobSource || source.Provider == "" {
+			return fmt.Errorf("invalid job source %q", source.Name)
+		}
+		parsed, err := url.ParseRequestURI(source.URL)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return fmt.Errorf("invalid job source URL for %q", source.Name)
+		}
+	}
+	return nil
 }
