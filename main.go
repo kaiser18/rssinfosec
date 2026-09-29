@@ -38,6 +38,7 @@ type Article struct {
 	Title       string
 	URL         string
 	Source      string
+	FeedURL     string
 	Published   time.Time
 	Description string
 	IsVideo     bool
@@ -232,7 +233,7 @@ func (a *App) refreshSource(ctx context.Context, rawURL string) {
 	}
 	remaining := make([]Article, 0, len(a.articles)+len(articles))
 	for _, article := range a.articles {
-		if article.Source != source.Name {
+		if article.FeedURL != source.URL && article.Source != source.Name {
 			remaining = append(remaining, article)
 		}
 	}
@@ -308,7 +309,9 @@ func (a *App) refresh(ctx context.Context) {
 		workers.Wait()
 		close(results)
 	}()
-	var all []Article
+	a.mu.RLock()
+	all := append([]Article(nil), a.articles...)
+	a.mu.RUnlock()
 	failed := 0
 	for result := range results {
 		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now()}
@@ -316,6 +319,7 @@ func (a *App) refresh(ctx context.Context) {
 			health.Error = result.err.Error()
 			failed++
 		} else {
+			all = removeSourceArticles(all, result.source)
 			all = dedupeArticles(append(all, result.articles...))
 			sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
 			if len(all) > 150 {
@@ -352,6 +356,16 @@ func dedupeArticles(articles []Article) []Article {
 		unique = append(unique, article)
 	}
 	return unique
+}
+
+func removeSourceArticles(articles []Article, source FeedSource) []Article {
+	remaining := articles[:0]
+	for _, article := range articles {
+		if article.FeedURL != source.URL && article.Source != source.Name {
+			remaining = append(remaining, article)
+		}
+	}
+	return remaining
 }
 
 func canonicalURL(raw string) string {
@@ -427,7 +441,7 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 			videoLink = videoLink || strings.HasPrefix(strings.ToLower(enclosure.Type), "video/")
 		}
 		articles = append(articles, Article{
-			Title: clean(item.Title), URL: url, Source: source.Name, Published: date,
+			Title: clean(item.Title), URL: url, Source: source.Name, FeedURL: source.URL, Published: date,
 			Description: safeDescription(text), IsVideo: isVideo(item.Title, url, text, videoLink),
 		})
 	}
@@ -447,7 +461,7 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		for _, link := range entry.Links {
 			videoLink = videoLink || strings.HasPrefix(strings.ToLower(link.Type), "video/")
 		}
-		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, Published: parseDate(entry.Updated), Description: safeDescription(text), IsVideo: isVideo(entry.Title, url, text, videoLink)})
+		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, FeedURL: source.URL, Published: parseDate(entry.Updated), Description: safeDescription(text), IsVideo: isVideo(entry.Title, url, text, videoLink)})
 	}
 	return articles, nil
 }
@@ -486,7 +500,7 @@ func parseMalformedFeed(payload []byte, source FeedSource) []Article {
 		if date.IsZero() {
 			date = parseDate(feedNodeText(node, "updated"))
 		}
-		articles = append(articles, Article{Title: title, URL: link, Source: source.Name, Published: date, Description: safeDescription(description), IsVideo: isVideo(title, link, description, false)})
+		articles = append(articles, Article{Title: title, URL: link, Source: source.Name, FeedURL: source.URL, Published: date, Description: safeDescription(description), IsVideo: isVideo(title, link, description, false)})
 	})
 	return dedupeArticles(articles)
 }
@@ -583,7 +597,7 @@ func parseJobHTML(document *htmlparser.Node, source FeedSource, endpoint string)
 		}
 		seen[link.String()] = true
 		articles = append(articles, Article{
-			Title: title, URL: link.String(), Source: source.Name, Published: time.Now(),
+			Title: title, URL: link.String(), Source: source.Name, FeedURL: source.URL, Published: time.Now(),
 			Description: safeDescription("Job advertisement from " + source.Name), IsJob: true,
 		})
 	})

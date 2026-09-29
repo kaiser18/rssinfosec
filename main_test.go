@@ -86,6 +86,16 @@ func TestDedupeArticles(t *testing.T) {
 	}
 }
 
+func TestRemoveSourceArticles(t *testing.T) {
+	remaining := removeSourceArticles([]Article{
+		{Title: "Keep", Source: "Other", FeedURL: "https://other.test/feed"},
+		{Title: "Remove", Source: "Target", FeedURL: "https://target.test/feed"},
+	}, FeedSource{Name: "Target", URL: "https://target.test/feed"})
+	if len(remaining) != 1 || remaining[0].Title != "Keep" {
+		t.Fatalf("removeSourceArticles() = %#v, want only the unrelated article", remaining)
+	}
+}
+
 func TestDecodeFeedToleratesCommonEntities(t *testing.T) {
 	document, err := decodeFeed([]byte(`<rss><channel><item><title>Security &nbsp; Brief &#8211; Today</title><link>https://example.test/story</link></item></channel></rss>`))
 	if err != nil {
