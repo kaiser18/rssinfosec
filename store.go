@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,6 +19,20 @@ func OpenStore(path string) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{db: db}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("create schema version: %w", err)
+	}
+	var version int
+	err = db.QueryRow("SELECT version FROM schema_version LIMIT 1").Scan(&version)
+	if err == sql.ErrNoRows {
+		_, err = db.Exec("INSERT INTO schema_version (version) VALUES (0)")
+		version = 0
+	}
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("read schema version: %w", err)
+	}
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS articles (
 			dedupe_key TEXT PRIMARY KEY,
@@ -47,13 +62,22 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("create store schema: %w", err)
 	}
-	for _, statement := range []string{
-		`ALTER TABLE source_health ADD COLUMN duration_millis INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE source_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE source_health ADD COLUMN http_status INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE source_health ADD COLUMN last_success INTEGER NOT NULL DEFAULT 0`,
-	} {
-		_, _ = db.Exec(statement)
+	if version < 1 {
+		for _, statement := range []string{
+			`ALTER TABLE source_health ADD COLUMN duration_millis INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE source_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE source_health ADD COLUMN http_status INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE source_health ADD COLUMN last_success INTEGER NOT NULL DEFAULT 0`,
+		} {
+			if _, err := db.Exec(statement); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				db.Close()
+				return nil, fmt.Errorf("migrate schema: %w", err)
+			}
+		}
+		if _, err := db.Exec("UPDATE schema_version SET version = 1"); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("save schema version: %w", err)
+		}
 	}
 	return store, nil
 }

@@ -21,9 +21,9 @@
       !age || !published || Date.now() / 1000 - published <= age * 86400;
     return (
       (!query ||
-        story.dataset.title.toLowerCase().includes(query) ||
-        story.dataset.source.toLowerCase().includes(query) ||
-        story.dataset.description.toLowerCase().includes(query)) &&
+        (story.dataset.title || "").toLowerCase().includes(query) ||
+        (story.dataset.source || "").toLowerCase().includes(query) ||
+        (story.dataset.description || "").toLowerCase().includes(query)) &&
       (!kindFilter.value || story.dataset.kind === kindFilter.value) &&
       (!sourceFilter.value || story.dataset.source === sourceFilter.value) &&
       ageMatch

@@ -78,7 +78,7 @@
 </html>
 {{end}}
 
-{{define "story"}}<article class="story" data-title="{{.Title}}" data-source="{{.Source}}" data-published="{{.Published.Unix}}" data-kind="{{.Category}}">
+{{define "story"}}<article class="story" data-title="{{.Title}}" data-source="{{.Source}}" data-description="{{.Description}}" data-published="{{.Published.Unix}}" data-kind="{{.Category}}">
     <div class="story-meta"><span>{{.Source}}</span><time datetime="{{.Published.Format "2006-01-02T15:04:05Z07:00"}}">{{relativeTime .Published}}</time></div>
     <h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Title}}</a></h3>
     {{if .Description}}<p>{{.Description}}</p>{{end}}

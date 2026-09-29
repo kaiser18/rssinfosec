@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -93,6 +94,7 @@ type App struct {
 	store      *Store
 	refreshing map[string]bool
 	workers    int
+	ctx        context.Context
 }
 
 type httpValidator struct {
@@ -206,6 +208,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	failedSources := 0
+	for _, source := range cachedHealth {
+		if source.Error != "" {
+			failedSources++
+		}
+	}
 
 	app := &App{
 		sources: sources,
@@ -219,9 +227,11 @@ func main() {
 		refreshing: make(map[string]bool),
 		store:      store,
 		workers:    workerCount,
+		failed:     failedSources,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	app.ctx = ctx
 	go app.refresh(ctx)
 	go app.refreshLoop(ctx, 30*time.Minute)
 	tmpl := template.Must(template.New("index.html").Funcs(template.FuncMap{
@@ -236,6 +246,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", app.indexHandler(tmpl))
 	mux.HandleFunc("/refresh", app.refreshHandler)
+	mux.HandleFunc("/health", app.healthHandler)
+	mux.HandleFunc("/api/sources", app.sourcesAPIHandler)
+	mux.HandleFunc("/api/articles", app.articlesAPIHandler)
 	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 	addr := os.Getenv("ADDR")
 	if addr == "" {
@@ -375,9 +388,25 @@ func (a *App) refresh(ctx context.Context) {
 	a.mu.Unlock()
 	defer func() { a.mu.Lock(); a.loading = false; a.mu.Unlock() }()
 
+	feedSources := append(append([]FeedSource(nil), a.sources...), a.jobSources...)
+	results := a.fetchSources(ctx, feedSources)
+	a.mu.RLock()
+	all := append([]Article(nil), a.articles...)
+	a.mu.RUnlock()
+	failed := 0
+	for result := range results {
+		a.processFetchResult(result, &all, &failed)
+	}
+	a.mu.Lock()
+	a.failed = failed
+	a.updated = time.Now()
+	a.mu.Unlock()
+	a.persist()
+}
+
+func (a *App) fetchSources(ctx context.Context, sources []FeedSource) <-chan fetchResult {
 	jobs := make(chan FeedSource)
 	results := make(chan fetchResult)
-	feedSources := append(append([]FeedSource(nil), a.sources...), a.jobSources...)
 	var workers sync.WaitGroup
 	for i := 0; i < a.workers; i++ {
 		workers.Go(func() {
@@ -389,58 +418,50 @@ func (a *App) refresh(ctx context.Context) {
 		})
 	}
 	go func() {
-		for _, source := range feedSources {
+		for _, source := range sources {
 			jobs <- source
 		}
 		close(jobs)
 		workers.Wait()
 		close(results)
 	}()
+	return results
+}
+
+func (a *App) processFetchResult(result fetchResult, all *[]Article, failed *int) {
 	a.mu.RLock()
-	all := append([]Article(nil), a.articles...)
+	previous := a.health[result.source.URL]
 	a.mu.RUnlock()
-	failed := 0
-	for result := range results {
-		a.mu.RLock()
-		previous := a.health[result.source.URL]
-		a.mu.RUnlock()
-		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now(), DurationMillis: result.duration.Milliseconds(), LastSuccess: previous.LastSuccess}
-		if errors.Is(result.err, errNotModified) {
-			// Keep the cached articles when the server confirms they are unchanged.
-			health.LastSuccess = health.Checked
-			health.ConsecutiveFailures = 0
-		} else if result.err != nil {
-			health.Error = result.err.Error()
-			health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
-			var httpError sourceHTTPError
-			if errors.As(result.err, &httpError) {
-				health.HTTPStatus = httpError.status
-			}
-			failed++
-		} else {
-			health.LastSuccess = health.Checked
-			health.ConsecutiveFailures = 0
-			all = removeSourceArticles(all, result.source)
-			all = dedupeArticles(append(all, result.articles...))
-			sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
-			if len(all) > 150 {
-				all = all[:150]
-			}
+	health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now(), DurationMillis: result.duration.Milliseconds(), LastSuccess: previous.LastSuccess}
+	if errors.Is(result.err, errNotModified) {
+		health.LastSuccess = health.Checked
+		health.ConsecutiveFailures = 0
+	} else if result.err != nil {
+		health.Error = result.err.Error()
+		health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
+		var httpError sourceHTTPError
+		if errors.As(result.err, &httpError) {
+			health.HTTPStatus = httpError.status
 		}
-		a.mu.Lock()
-		a.health[result.source.URL] = health
-		if result.err == nil {
-			a.articles = append([]Article(nil), all...)
+		*failed++
+	} else {
+		health.LastSuccess = health.Checked
+		health.ConsecutiveFailures = 0
+		*all = removeSourceArticles(*all, result.source)
+		*all = dedupeArticles(append(*all, result.articles...))
+		sort.SliceStable(*all, func(i, j int) bool { return (*all)[i].Published.After((*all)[j].Published) })
+		if len(*all) > 150 {
+			*all = (*all)[:150]
 		}
-		a.failed = failed
-		a.updated = time.Now()
-		a.mu.Unlock()
 	}
 	a.mu.Lock()
-	a.failed = failed
+	a.health[result.source.URL] = health
+	if result.err == nil {
+		a.articles = append([]Article(nil), (*all)...)
+	}
+	a.failed = *failed
 	a.updated = time.Now()
 	a.mu.Unlock()
-	a.persist()
 }
 
 func (a *App) persist() {
@@ -844,13 +865,50 @@ func sourceNames(groups ...[]FeedSource) []string {
 }
 
 func (a *App) refreshHandler(w http.ResponseWriter, r *http.Request) {
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if sourceURL := r.FormValue("source"); sourceURL != "" {
-		go a.refreshSource(context.Background(), sourceURL)
+		go a.refreshSource(ctx, sourceURL)
 	} else {
-		go a.refresh(context.Background())
+		go a.refresh(ctx)
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
+
+func (a *App) healthHandler(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	loading := a.loading
+	failed := a.failed
+	a.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "loading": loading, "failed": failed})
+}
+
+func (a *App) sourcesAPIHandler(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	health := make([]SourceHealth, 0, len(a.health))
+	for _, source := range a.health {
+		health = append(health, source)
+	}
+	a.mu.RUnlock()
+	sort.Slice(health, func(i, j int) bool { return health[i].Name < health[j].Name })
+	writeJSON(w, http.StatusOK, health)
+}
+
+func (a *App) articlesAPIHandler(w http.ResponseWriter, r *http.Request) {
+	a.mu.RLock()
+	articles := append([]Article(nil), a.articles...)
+	a.mu.RUnlock()
+	writeJSON(w, http.StatusOK, articles)
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
 func logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
