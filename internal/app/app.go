@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-func main() {
+// Run initializes the application and serves until it receives a termination signal.
+func Run() {
 	config, err := loadConfig()
 	if err != nil {
 		log.Fatal(err)
@@ -44,7 +45,7 @@ func main() {
 		}
 	}
 
-	app := &App{
+	application := &App{
 		sources:    sources,
 		jobSources: config.JobSources,
 		client:     &http.Client{Timeout: config.HTTPTimeout},
@@ -56,8 +57,8 @@ func main() {
 		workers:    config.FetchWorkers,
 		failed:     failedSources,
 	}
-	allowedSources := make(map[string]bool, len(sources)+len(app.jobSources))
-	for _, source := range append(append([]FeedSource(nil), sources...), app.jobSources...) {
+	allowedSources := make(map[string]bool, len(sources)+len(application.jobSources))
+	for _, source := range append(append([]FeedSource(nil), sources...), application.jobSources...) {
 		allowedSources[source.URL] = true
 	}
 	if err := store.PruneSources(allowedSources); err != nil {
@@ -65,9 +66,9 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	app.ctx = ctx
-	go app.refresh(ctx)
-	go app.refreshLoop(ctx, config.SourceRefreshInterval)
+	application.ctx = ctx
+	go application.refresh(ctx)
+	go application.refreshLoop(ctx, config.SourceRefreshInterval)
 
 	tmpl := template.Must(template.New("index.html").Funcs(template.FuncMap{
 		"relativeTime": relativeTime,
@@ -77,14 +78,14 @@ func main() {
 			}
 			return t.Format("02 Jan 2006 · 15:04")
 		},
-	}).ParseFiles("templates/index.html"))
+	}).ParseFiles("web/templates/index.html"))
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", app.indexHandler(tmpl))
-	mux.HandleFunc("/refresh", app.refreshHandler)
-	mux.HandleFunc("/health", app.healthHandler)
-	mux.HandleFunc("/api/sources", app.sourcesAPIHandler)
-	mux.HandleFunc("/api/articles", app.articlesAPIHandler)
-	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
+	mux.HandleFunc("/", application.indexHandler(tmpl))
+	mux.HandleFunc("/refresh", application.refreshHandler)
+	mux.HandleFunc("/health", application.healthHandler)
+	mux.HandleFunc("/api/sources", application.sourcesAPIHandler)
+	mux.HandleFunc("/api/articles", application.articlesAPIHandler)
+	mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("web/static"))))
 	server := &http.Server{Addr: config.Addr, Handler: logging(mux)}
 	go func() {
 		<-ctx.Done()

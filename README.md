@@ -1,11 +1,11 @@
 # RSS/INFOSEC
 
-A small, fast RSS and Atom aggregator for the feeds in `allinfosecnews_sources.opml`. It uses only the Go standard library and renders the reading room with Go templates.
+A small, fast RSS and Atom aggregator for the feeds in `config/allinfosecnews_sources.opml`. It uses Go and renders the reading room with Go templates.
 
 ## Run
 
 ```sh
-go run .
+go run ./cmd/rssinfosec
 ```
 
 Open http://localhost:8080. Sources are fetched concurrently, successful results appear as they arrive, and the newest 150 stories are kept in memory. The status line reports unavailable sources instead of hiding fetch failures.
@@ -16,7 +16,16 @@ Configuration:
 - `OPML_FILE=path/to/sources.opml` selects another OPML file.
 - `DB_PATH=path/to/rssinfosec.db` changes the SQLite database location.
 - `FETCH_WORKERS=16` changes the maximum number of concurrent source fetches.
-- `JOB_SOURCES_FILE=job_sources.json` selects the supplemental job-source configuration.
+- `JOB_SOURCES_FILE=config/job_sources.json` selects the supplemental job-source configuration.
+
+## Repository layout
+
+- `cmd/rssinfosec/` — executable entry point
+- `internal/app/` — application, feed, job, refresh, storage, and HTTP logic
+- `web/templates/` — Go templates
+- `web/static/` — browser assets
+- `config/` — OPML and supplemental source configuration
+- `browser-tests/` — Playwright browser checks
 
 The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Articles and source health are persisted in SQLite. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"encoding/json"
@@ -35,7 +35,7 @@ func loadConfig() (Config, error) {
 		JobSourcesFile:        os.Getenv("JOB_SOURCES_FILE"),
 	}
 	if config.OPMLPath == "" {
-		config.OPMLPath = "allinfosecnews_sources.opml"
+		config.OPMLPath = "config/allinfosecnews_sources.opml"
 	}
 	if config.DBPath == "" {
 		config.DBPath = "rssinfosec.db"
@@ -44,7 +44,7 @@ func loadConfig() (Config, error) {
 		config.Addr = ":8080"
 	}
 	if config.JobSourcesFile == "" {
-		config.JobSourcesFile = "job_sources.json"
+		config.JobSourcesFile = "config/job_sources.json"
 	}
 	data, err := os.ReadFile(config.JobSourcesFile)
 	if err != nil {
