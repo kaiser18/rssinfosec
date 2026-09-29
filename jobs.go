@@ -41,7 +41,7 @@ func (a *App) fetchJobs(ctx context.Context, source FeedSource) ([]Article, erro
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s returned HTTP %d", endpoint, response.StatusCode)
+		return nil, sourceHTTPError{status: response.StatusCode, err: fmt.Errorf("%s returned HTTP %d", endpoint, response.StatusCode)}
 	}
 	document, err := htmlparser.Parse(response.Body)
 	if err != nil {

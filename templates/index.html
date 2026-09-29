@@ -21,7 +21,7 @@
     </header>
     <main>
         <section class="status">
-            <div><strong data-visible-count>0</strong> of <strong>{{len .Articles}}</strong> stories <i></i> <strong>{{.Sources}}</strong> sources{{if .Failed}} <i></i> <strong>{{.Failed}}</strong> unavailable{{end}}</div>
+            <div><strong data-visible-count>0</strong> of <strong>{{len .Articles}}</strong> stories <i></i> <strong>{{.Sources}}</strong> sources{{if .Failed}} <i></i> <strong>{{.Failed}}</strong> unavailable{{end}}{{if .Loading}} <i></i> Refreshing{{end}}</div>
             <div class="updated">{{if .Updated}}Updated {{.Updated.Format "15:04:05"}}{{else}}Connecting to
                 sources{{end}}</div>
         </section>
@@ -52,7 +52,7 @@
         </section>
         <details class="health">
             <summary>Source health{{if .Failed}} · {{.Failed}} unavailable{{else}} · all responding{{end}}</summary>
-            {{if .FailedSources}}<ul>{{range .FailedSources}}<li><strong>{{.Name}}</strong><span>{{.Error}} · {{.DurationMillis}}ms · {{.ConsecutiveFailures}} failures</span></li>{{end}}</ul>{{else}}<p>No source failures recorded.</p>{{end}}
+            {{if .FailedSources}}<ul>{{range .FailedSources}}<li><strong>{{.Name}}</strong><span>{{if .HTTPStatus}}HTTP {{.HTTPStatus}} · {{end}}{{.Error}} · {{.DurationMillis}}ms · {{.ConsecutiveFailures}} failures{{if .LastSuccess}} · last {{formatDate .LastSuccess}}{{end}}</span></li>{{end}}</ul>{{else}}<p>No source failures recorded.</p>{{end}}
         </details>
         <section class="columns">
             <section class="column">

@@ -15,6 +15,7 @@ Configuration:
 - `ADDR=:8080` changes the listen address.
 - `OPML_FILE=path/to/sources.opml` selects another OPML file.
 - `DB_PATH=path/to/rssinfosec.db` changes the SQLite database location.
+- `FETCH_WORKERS=16` changes the maximum number of concurrent source fetches.
 
 The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Articles and source health are persisted in SQLite. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 

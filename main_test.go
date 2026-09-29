@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	htmlparser "golang.org/x/net/html"
 )
@@ -35,6 +36,9 @@ func TestIsVideo(t *testing.T) {
 func TestIsJobsFeed(t *testing.T) {
 	if !isJobsFeed(FeedSource{Name: "isecjobs.com", URL: "https://isecjobs.com/feed/"}) {
 		t.Fatal("isJobsFeed() did not recognize the OPML jobs source")
+	}
+	if sourceKind("Security News", "https://example.test/feed") != RSSSource {
+		t.Fatal("sourceKind() misclassified an RSS feed")
 	}
 }
 
@@ -152,5 +156,16 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Title != want[0].Title {
 		t.Fatalf("loaded articles = %#v, want %#v", got, want)
+	}
+	health := map[string]SourceHealth{"https://example.test/feed": {Name: "Example", URL: "https://example.test/feed", Checked: time.Now(), Error: "unavailable"}}
+	if err := store.ReplaceHealth(health); err != nil {
+		t.Fatal(err)
+	}
+	loadedHealth, err := store.LoadHealth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loadedHealth["https://example.test/feed"].LastSuccess.IsZero() {
+		t.Fatal("missing last success should remain a zero timestamp")
 	}
 }

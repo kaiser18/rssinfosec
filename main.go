@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -74,6 +75,8 @@ type SourceHealth struct {
 	Error               string
 	DurationMillis      int64
 	ConsecutiveFailures int
+	HTTPStatus          int
+	LastSuccess         time.Time
 }
 
 type App struct {
@@ -89,6 +92,7 @@ type App struct {
 	validators map[string]httpValidator
 	store      *Store
 	refreshing map[string]bool
+	workers    int
 }
 
 type httpValidator struct {
@@ -102,6 +106,14 @@ type fetchResult struct {
 	err      error
 	duration time.Duration
 }
+
+type sourceHTTPError struct {
+	status int
+	err    error
+}
+
+func (e sourceHTTPError) Error() string { return e.err.Error() }
+func (e sourceHTTPError) Unwrap() error { return e.err }
 
 var feedEntities = map[string]string{
 	"nbsp":   "\u00a0",
@@ -177,6 +189,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	workerCount := 16
+	if configuredWorkers, parseErr := strconv.Atoi(os.Getenv("FETCH_WORKERS")); parseErr == nil && configuredWorkers > 0 {
+		workerCount = configuredWorkers
+	}
 	defer store.Close()
 	cachedArticles, err := store.LoadArticles()
 	if err != nil {
@@ -202,6 +218,7 @@ func main() {
 		validators: cachedValidators,
 		refreshing: make(map[string]bool),
 		store:      store,
+		workers:    workerCount,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -280,13 +297,19 @@ func (a *App) refreshSource(ctx context.Context, rawURL string) {
 	}()
 	started := time.Now()
 	articles, err := a.fetchFeed(ctx, source)
-	health := SourceHealth{Name: source.Name, URL: source.URL, Checked: time.Now(), DurationMillis: time.Since(started).Milliseconds()}
 	a.mu.RLock()
 	previous := a.health[source.URL]
 	a.mu.RUnlock()
+	health := SourceHealth{Name: source.Name, URL: source.URL, Checked: time.Now(), DurationMillis: time.Since(started).Milliseconds(), LastSuccess: previous.LastSuccess}
 	if err != nil {
 		health.Error = err.Error()
 		health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
+		var httpError sourceHTTPError
+		if errors.As(err, &httpError) {
+			health.HTTPStatus = httpError.status
+		}
+	} else {
+		health.LastSuccess = health.Checked
 	}
 	a.mu.Lock()
 	a.health[source.URL] = health
@@ -335,10 +358,7 @@ func loadSources(path string) ([]FeedSource, error) {
 		if name == "" {
 			name = strings.TrimSpace(outline.Text)
 		}
-		kind := RSSSource
-		if isJobsFeed(FeedSource{Name: name, URL: url}) {
-			kind = JobSource
-		}
+		kind := sourceKind(name, url)
 		sources = append(sources, FeedSource{Name: name, URL: url, Kind: kind})
 		seen[url] = true
 	}
@@ -359,7 +379,7 @@ func (a *App) refresh(ctx context.Context) {
 	results := make(chan fetchResult)
 	feedSources := append(append([]FeedSource(nil), a.sources...), a.jobSources...)
 	var workers sync.WaitGroup
-	for i := 0; i < 16; i++ {
+	for i := 0; i < a.workers; i++ {
 		workers.Go(func() {
 			for source := range jobs {
 				started := time.Now()
@@ -381,17 +401,25 @@ func (a *App) refresh(ctx context.Context) {
 	a.mu.RUnlock()
 	failed := 0
 	for result := range results {
-		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now(), DurationMillis: result.duration.Milliseconds()}
 		a.mu.RLock()
 		previous := a.health[result.source.URL]
 		a.mu.RUnlock()
+		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now(), DurationMillis: result.duration.Milliseconds(), LastSuccess: previous.LastSuccess}
 		if errors.Is(result.err, errNotModified) {
 			// Keep the cached articles when the server confirms they are unchanged.
+			health.LastSuccess = health.Checked
+			health.ConsecutiveFailures = 0
 		} else if result.err != nil {
 			health.Error = result.err.Error()
 			health.ConsecutiveFailures = previous.ConsecutiveFailures + 1
+			var httpError sourceHTTPError
+			if errors.As(result.err, &httpError) {
+				health.HTTPStatus = httpError.status
+			}
 			failed++
 		} else {
+			health.LastSuccess = health.Checked
+			health.ConsecutiveFailures = 0
 			all = removeSourceArticles(all, result.source)
 			all = dedupeArticles(append(all, result.articles...))
 			sort.SliceStable(all, func(i, j int) bool { return all[i].Published.After(all[j].Published) })
@@ -515,7 +543,7 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		return nil, errNotModified
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s returned HTTP %d", source.URL, response.StatusCode)
+		return nil, sourceHTTPError{status: response.StatusCode, err: fmt.Errorf("%s returned HTTP %d", source.URL, response.StatusCode)}
 	}
 	a.mu.Lock()
 	a.validators[source.URL] = httpValidator{etag: response.Header.Get("ETag"), lastModified: response.Header.Get("Last-Modified")}
@@ -703,8 +731,17 @@ func articleCategory(title, url, description string, videoLink bool) ArticleCate
 }
 
 func isJobsFeed(source FeedSource) bool {
-	value := strings.ToLower(source.Name + " " + source.URL)
-	return strings.Contains(value, "isecjobs") || strings.Contains(value, "infosecjobs") || strings.Contains(value, "infostud.com/oglasi-za-posao")
+	return sourceKind(source.Name, source.URL) == JobSource
+}
+
+func sourceKind(name, url string) SourceKind {
+	value := strings.ToLower(name + " " + url)
+	for _, marker := range []string{"isecjobs", "infosecjobs", "infostud.com/oglasi-za-posao"} {
+		if strings.Contains(value, marker) {
+			return JobSource
+		}
+	}
+	return RSSSource
 }
 
 func clean(value string) string { return strings.Join(strings.Fields(strings.TrimSpace(value)), " ") }

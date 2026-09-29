@@ -35,7 +35,9 @@ func OpenStore(path string) (*Store, error) {
 			checked INTEGER NOT NULL,
 			error TEXT NOT NULL,
 			duration_millis INTEGER NOT NULL DEFAULT 0,
-			consecutive_failures INTEGER NOT NULL DEFAULT 0
+			consecutive_failures INTEGER NOT NULL DEFAULT 0,
+			http_status INTEGER NOT NULL DEFAULT 0,
+			last_success INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS http_validators (
 			url TEXT PRIMARY KEY,
@@ -48,6 +50,8 @@ func OpenStore(path string) (*Store, error) {
 	for _, statement := range []string{
 		`ALTER TABLE source_health ADD COLUMN duration_millis INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE source_health ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE source_health ADD COLUMN http_status INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE source_health ADD COLUMN last_success INTEGER NOT NULL DEFAULT 0`,
 	} {
 		_, _ = db.Exec(statement)
 	}
@@ -80,11 +84,51 @@ func (s *Store) ReplaceArticles(articles []Article) error {
 	if err != nil {
 		return err
 	}
-	if _, err := transaction.Exec("DELETE FROM articles"); err != nil {
+	currentKeys := make(map[string]bool, len(articles))
+	for _, article := range articles {
+		key := canonicalURL(article.URL)
+		if key == "" {
+			key = article.Source + "\x00" + clean(article.Title)
+		}
+		currentKeys[key] = true
+	}
+	existingRows, err := transaction.Query("SELECT dedupe_key FROM articles")
+	if err != nil {
 		transaction.Rollback()
 		return err
 	}
-	statement, err := transaction.Prepare(`INSERT INTO articles (dedupe_key, title, url, source, feed_url, published, description, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	var staleKeys []string
+	for existingRows.Next() {
+		var key string
+		if err := existingRows.Scan(&key); err != nil {
+			existingRows.Close()
+			transaction.Rollback()
+			return err
+		}
+		if !currentKeys[key] {
+			staleKeys = append(staleKeys, key)
+		}
+	}
+	if err := existingRows.Err(); err != nil {
+		existingRows.Close()
+		transaction.Rollback()
+		return err
+	}
+	existingRows.Close()
+	deleteStatement, err := transaction.Prepare("DELETE FROM articles WHERE dedupe_key = ?")
+	if err != nil {
+		transaction.Rollback()
+		return err
+	}
+	for _, key := range staleKeys {
+		if _, err := deleteStatement.Exec(key); err != nil {
+			deleteStatement.Close()
+			transaction.Rollback()
+			return err
+		}
+	}
+	deleteStatement.Close()
+	statement, err := transaction.Prepare(`INSERT INTO articles (dedupe_key, title, url, source, feed_url, published, description, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dedupe_key) DO UPDATE SET title=excluded.title, url=excluded.url, source=excluded.source, feed_url=excluded.feed_url, published=excluded.published, description=excluded.description, category=excluded.category`)
 	if err != nil {
 		transaction.Rollback()
 		return err
@@ -104,7 +148,7 @@ func (s *Store) ReplaceArticles(articles []Article) error {
 }
 
 func (s *Store) LoadHealth() (map[string]SourceHealth, error) {
-	rows, err := s.db.Query(`SELECT url, name, checked, error, duration_millis, consecutive_failures FROM source_health`)
+	rows, err := s.db.Query(`SELECT url, name, checked, error, duration_millis, consecutive_failures, http_status, last_success FROM source_health`)
 	if err != nil {
 		return nil, err
 	}
@@ -113,10 +157,14 @@ func (s *Store) LoadHealth() (map[string]SourceHealth, error) {
 	for rows.Next() {
 		var source SourceHealth
 		var checked int64
-		if err := rows.Scan(&source.URL, &source.Name, &checked, &source.Error, &source.DurationMillis, &source.ConsecutiveFailures); err != nil {
+		var lastSuccess int64
+		if err := rows.Scan(&source.URL, &source.Name, &checked, &source.Error, &source.DurationMillis, &source.ConsecutiveFailures, &source.HTTPStatus, &lastSuccess); err != nil {
 			return nil, err
 		}
 		source.Checked = time.Unix(checked, 0)
+		if lastSuccess != 0 {
+			source.LastSuccess = time.Unix(lastSuccess, 0)
+		}
 		health[source.URL] = source
 	}
 	return health, rows.Err()
@@ -131,14 +179,14 @@ func (s *Store) ReplaceHealth(health map[string]SourceHealth) error {
 		transaction.Rollback()
 		return err
 	}
-	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error, duration_millis, consecutive_failures) VALUES (?, ?, ?, ?, ?, ?)`)
+	statement, err := transaction.Prepare(`INSERT INTO source_health (url, name, checked, error, duration_millis, consecutive_failures, http_status, last_success) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		transaction.Rollback()
 		return err
 	}
 	defer statement.Close()
 	for _, source := range health {
-		if _, err := statement.Exec(source.URL, source.Name, source.Checked.Unix(), source.Error, source.DurationMillis, source.ConsecutiveFailures); err != nil {
+		if _, err := statement.Exec(source.URL, source.Name, source.Checked.Unix(), source.Error, source.DurationMillis, source.ConsecutiveFailures, source.HTTPStatus, source.LastSuccess.Unix()); err != nil {
 			transaction.Rollback()
 			return err
 		}
