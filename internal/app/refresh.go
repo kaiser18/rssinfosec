@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
 	neturl "net/url"
 	"sort"
 	"strings"
@@ -183,13 +182,13 @@ func (a *App) persist() {
 	}
 	a.mu.RUnlock()
 	if err := a.store.ReplaceArticles(articles); err != nil {
-		log.Printf("persist articles: %v", err)
+		logger.Error("persist articles failed", "error", err)
 	}
 	if err := a.store.ReplaceHealth(health); err != nil {
-		log.Printf("persist source health: %v", err)
+		logger.Error("persist source health failed", "error", err)
 	}
 	if err := a.store.ReplaceValidators(validators); err != nil {
-		log.Printf("persist HTTP validators: %v", err)
+		logger.Error("persist HTTP validators failed", "error", err)
 	}
 }
 

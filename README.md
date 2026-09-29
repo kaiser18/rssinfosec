@@ -17,6 +17,9 @@ Configuration:
 - `DB_PATH=path/to/rssinfosec.db` changes the SQLite database location.
 - `FETCH_WORKERS=16` changes the maximum number of concurrent source fetches.
 - `JOB_SOURCES_FILE=config/job_sources.json` selects the supplemental job-source configuration.
+- `LOG_FORMAT=text|json` controls log output format; text is the default.
+- `LOG_LEVEL=debug|info|warn|error` controls log verbosity; info is the default.
+- `LOG_FILE=path/to/rssinfosec.log` overrides the default log file beside the database.
 
 ## Repository layout
 

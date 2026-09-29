@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -18,6 +19,9 @@ type Config struct {
 	SourceRefreshInterval time.Duration
 	JobSourcesFile        string
 	JobSources            []FeedSource
+	LogFormat             string
+	LogLevel              string
+	LogFile               string
 }
 
 func loadConfig() (Config, error) {
@@ -33,6 +37,9 @@ func loadConfig() (Config, error) {
 		HTTPTimeout:           12 * time.Second,
 		SourceRefreshInterval: 30 * time.Minute,
 		JobSourcesFile:        os.Getenv("JOB_SOURCES_FILE"),
+		LogFormat:             os.Getenv("LOG_FORMAT"),
+		LogLevel:              os.Getenv("LOG_LEVEL"),
+		LogFile:               os.Getenv("LOG_FILE"),
 	}
 	if config.OPMLPath == "" {
 		config.OPMLPath = "config/allinfosecnews_sources.opml"
@@ -45,6 +52,9 @@ func loadConfig() (Config, error) {
 	}
 	if config.JobSourcesFile == "" {
 		config.JobSourcesFile = "config/job_sources.json"
+	}
+	if config.LogFile == "" {
+		config.LogFile = filepath.Join(filepath.Dir(config.DBPath), "rssinfosec.log")
 	}
 	data, err := os.ReadFile(config.JobSourcesFile)
 	if err != nil {
