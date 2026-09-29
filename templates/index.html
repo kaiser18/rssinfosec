@@ -5,14 +5,14 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Signal desk</title>
+    <title>INFOSEC/NEWS</title>
     <link rel="stylesheet" href="/static/style.css">
     <script src="/static/app.js" defer></script>
 </head>
 
 <body>
     <header class="masthead">
-        <div class="eyebrow">Signal desk · information security</div>
+        <div class="eyebrow"> everything about information security</div>
         <div class="topline">
             <h1>INFOSEC<span>/</span>NEWS</h1>
             <form action="/refresh" method="post"><button type="submit" class="refresh">↻ <span>Refresh
@@ -34,10 +34,7 @@
                     <option value="video">Videos</option>
                     <option value="job">Jobs</option>
                 </select>
-                <select data-source-filter aria-label="Filter by source">
-                    <option value="">All sources</option>
-                    {{range .SourceNames}}<option value="{{.}}">{{.}}</option>{{end}}
-                </select>
+                <input class="source-filter" data-source-filter list="source-names" placeholder="All sources" aria-label="Filter by source">
                 <select data-age-filter aria-label="Filter by date">
                     <option value="">Any date</option>
                     <option value="1">Last 24 hours</option>
@@ -47,12 +44,11 @@
                 <button class="clear-filters" type="button" data-clear-filters>Clear</button>
             </div>
             <form class="source-refresh" action="/refresh" method="post">
-                <select name="source" aria-label="Source to refresh">
-                    <option value="">Refresh one source</option>
-                    {{range .RefreshSources}}<option value="{{.URL}}">{{.Name}}</option>{{end}}
-                </select>
+                <input name="source" list="refresh-source-options" placeholder="Refresh one source" aria-label="Source to refresh">
                 <button class="refresh-source" type="submit">Refresh source</button>
             </form>
+            <datalist id="source-names">{{range .SourceNames}}<option value="{{.}}">{{end}}</datalist>
+            <datalist id="refresh-source-options">{{range .RefreshSources}}<option value="{{.URL}}">{{.Name}}</option>{{end}}</datalist>
         </section>
         <details class="health">
             <summary>Source health{{if .Failed}} · {{.Failed}} unavailable{{else}} · all responding{{end}}</summary>
@@ -82,7 +78,7 @@
 </html>
 {{end}}
 
-{{define "story"}}<article class="story" data-title="{{.Title}}" data-source="{{.Source}}" data-published="{{.Published.Unix}}" data-kind="{{if .IsJob}}job{{else if .IsVideo}}video{{else}}news{{end}}">
+{{define "story"}}<article class="story" data-title="{{.Title}}" data-source="{{.Source}}" data-published="{{.Published.Unix}}" data-kind="{{.Category}}">
     <div class="story-meta"><span>{{.Source}}</span><time datetime="{{.Published.Format "2006-01-02T15:04:05Z07:00"}}">{{relativeTime .Published}}</time></div>
     <h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Title}}</a></h3>
     {{if .Description}}<p>{{.Description}}</p>{{end}}

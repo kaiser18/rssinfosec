@@ -14,7 +14,8 @@ Configuration:
 
 - `ADDR=:8080` changes the listen address.
 - `OPML_FILE=path/to/sources.opml` selects another OPML file.
+- `DB_PATH=path/to/rssinfosec.db` changes the SQLite database location.
 
-The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Feed contents are held in memory; no database or credentials are needed. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
+The **Refresh feeds** button starts a fresh fetch. Sources are checked automatically every 30 minutes, while open browser pages reload every 15 minutes to show the latest results. Articles and source health are persisted in SQLite. Pressing Ctrl-C or sending SIGTERM shuts the server down gracefully.
 
 The Jobs column combines job listings from the OPML jobs source and Infostud IT jobs. Infostud is fetched from its public search page and kept separate from the RSS news columns.

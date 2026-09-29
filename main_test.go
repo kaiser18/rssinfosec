@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -63,7 +64,7 @@ func TestParseJobHTML(t *testing.T) {
 
 func TestPageSectionsExcludeJobsFromNew(t *testing.T) {
 	articles := []Article{
-		{Title: "Job ad", IsJob: true},
+		{Title: "Job ad", Category: JobCategory},
 		{Title: "Security news"},
 	}
 	jobs, newest, _ := pageSections(articles)
@@ -132,5 +133,24 @@ func TestLooksLikeHTML(t *testing.T) {
 func TestDecodeFeedRejectsEmptyResponse(t *testing.T) {
 	if _, err := decodeFeed([]byte{}); err == nil {
 		t.Fatal("decodeFeed() accepted an empty response")
+	}
+}
+
+func TestStoreRoundTrip(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	want := []Article{{Title: "Persisted story", URL: "https://example.test/story", Source: "Example", FeedURL: "https://example.test/feed", Category: NewsCategory}}
+	if err := store.ReplaceArticles(want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LoadArticles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Title != want[0].Title {
+		t.Fatalf("loaded articles = %#v, want %#v", got, want)
 	}
 }

@@ -123,6 +123,9 @@ h1 span {
 .search-input {
   min-width: 210px;
 }
+.source-filter {
+  min-width: 180px;
+}
 .clear-filters,
 .refresh-source {
   cursor: pointer;

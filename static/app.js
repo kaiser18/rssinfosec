@@ -22,7 +22,8 @@
     return (
       (!query ||
         story.dataset.title.toLowerCase().includes(query) ||
-        story.dataset.source.toLowerCase().includes(query)) &&
+        story.dataset.source.toLowerCase().includes(query) ||
+        story.dataset.description.toLowerCase().includes(query)) &&
       (!kindFilter.value || story.dataset.kind === kindFilter.value) &&
       (!sourceFilter.value || story.dataset.source === sourceFilter.value) &&
       ageMatch

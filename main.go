@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -34,6 +35,14 @@ const (
 	JobSource SourceKind = "jobs"
 )
 
+type ArticleCategory string
+
+const (
+	NewsCategory  ArticleCategory = "news"
+	VideoCategory ArticleCategory = "video"
+	JobCategory   ArticleCategory = "job"
+)
+
 type Article struct {
 	Title       string
 	URL         string
@@ -41,8 +50,7 @@ type Article struct {
 	FeedURL     string
 	Published   time.Time
 	Description string
-	IsVideo     bool
-	IsJob       bool
+	Category    ArticleCategory
 }
 
 type PageData struct {
@@ -76,6 +84,13 @@ type App struct {
 	loading    bool
 	failed     int
 	health     map[string]SourceHealth
+	validators map[string]httpValidator
+	store      *Store
+}
+
+type httpValidator struct {
+	etag         string
+	lastModified string
 }
 
 type fetchResult struct {
@@ -94,6 +109,8 @@ var feedEntities = map[string]string{
 	"lsquo":  "\u2018",
 	"rsquo":  "\u2019",
 }
+
+var errNotModified = errors.New("source not modified")
 
 type opml struct {
 	XMLName xml.Name `xml:"opml"`
@@ -148,14 +165,34 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	databasePath := os.Getenv("DB_PATH")
+	if databasePath == "" {
+		databasePath = "rssinfosec.db"
+	}
+	store, err := OpenStore(databasePath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer store.Close()
+	cachedArticles, err := store.LoadArticles()
+	if err != nil {
+		log.Fatal(err)
+	}
+	cachedHealth, err := store.LoadHealth()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	app := &App{
 		sources: sources,
 		jobSources: []FeedSource{
 			{Name: "Infostud · IT jobs", URL: "https://poslovi.infostud.com/oglasi-za-posao/it", Kind: JobSource},
 		},
-		client: &http.Client{Timeout: 12 * time.Second},
-		health: make(map[string]SourceHealth),
+		client:     &http.Client{Timeout: 12 * time.Second},
+		articles:   cachedArticles,
+		health:     cachedHealth,
+		validators: make(map[string]httpValidator),
+		store:      store,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -226,9 +263,10 @@ func (a *App) refreshSource(ctx context.Context, rawURL string) {
 		health.Error = err.Error()
 	}
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.health[source.URL] = health
 	if err != nil {
+		a.mu.Unlock()
+		a.persist()
 		return
 	}
 	remaining := make([]Article, 0, len(a.articles)+len(articles))
@@ -244,6 +282,8 @@ func (a *App) refreshSource(ctx context.Context, rawURL string) {
 	}
 	a.articles = remaining
 	a.updated = time.Now()
+	a.mu.Unlock()
+	a.persist()
 }
 
 func loadSources(path string) ([]FeedSource, error) {
@@ -315,7 +355,9 @@ func (a *App) refresh(ctx context.Context) {
 	failed := 0
 	for result := range results {
 		health := SourceHealth{Name: result.source.Name, URL: result.source.URL, Checked: time.Now()}
-		if result.err != nil {
+		if errors.Is(result.err, errNotModified) {
+			// Keep the cached articles when the server confirms they are unchanged.
+		} else if result.err != nil {
 			health.Error = result.err.Error()
 			failed++
 		} else {
@@ -339,6 +381,26 @@ func (a *App) refresh(ctx context.Context) {
 	a.failed = failed
 	a.updated = time.Now()
 	a.mu.Unlock()
+	a.persist()
+}
+
+func (a *App) persist() {
+	if a.store == nil {
+		return
+	}
+	a.mu.RLock()
+	articles := append([]Article(nil), a.articles...)
+	health := make(map[string]SourceHealth, len(a.health))
+	for url, source := range a.health {
+		health[url] = source
+	}
+	a.mu.RUnlock()
+	if err := a.store.ReplaceArticles(articles); err != nil {
+		log.Printf("persist articles: %v", err)
+	}
+	if err := a.store.ReplaceHealth(health); err != nil {
+		log.Printf("persist source health: %v", err)
+	}
 }
 
 func dedupeArticles(articles []Article) []Article {
@@ -397,14 +459,29 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "rssinfosec/1.0 (+https://localhost)")
+	a.mu.RLock()
+	validator := a.validators[source.URL]
+	a.mu.RUnlock()
+	if validator.etag != "" {
+		req.Header.Set("If-None-Match", validator.etag)
+	}
+	if validator.lastModified != "" {
+		req.Header.Set("If-Modified-Since", validator.lastModified)
+	}
 	response, err := a.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotModified {
+		return nil, errNotModified
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return nil, fmt.Errorf("%s returned HTTP %d", source.URL, response.StatusCode)
 	}
+	a.mu.Lock()
+	a.validators[source.URL] = httpValidator{etag: response.Header.Get("ETag"), lastModified: response.Header.Get("Last-Modified")}
+	a.mu.Unlock()
 	payload, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", source.URL, err)
@@ -442,7 +519,7 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		}
 		articles = append(articles, Article{
 			Title: clean(item.Title), URL: url, Source: source.Name, FeedURL: source.URL, Published: date,
-			Description: safeDescription(text), IsVideo: isVideo(item.Title, url, text, videoLink),
+			Description: safeDescription(text), Category: articleCategory(item.Title, url, text, videoLink),
 		})
 	}
 	for _, entry := range document.Entries {
@@ -461,7 +538,7 @@ func (a *App) fetchFeed(ctx context.Context, source FeedSource) ([]Article, erro
 		for _, link := range entry.Links {
 			videoLink = videoLink || strings.HasPrefix(strings.ToLower(link.Type), "video/")
 		}
-		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, FeedURL: source.URL, Published: parseDate(entry.Updated), Description: safeDescription(text), IsVideo: isVideo(entry.Title, url, text, videoLink)})
+		articles = append(articles, Article{Title: clean(entry.Title), URL: url, Source: source.Name, FeedURL: source.URL, Published: parseDate(entry.Updated), Description: safeDescription(text), Category: articleCategory(entry.Title, url, text, videoLink)})
 	}
 	return articles, nil
 }
@@ -500,7 +577,7 @@ func parseMalformedFeed(payload []byte, source FeedSource) []Article {
 		if date.IsZero() {
 			date = parseDate(feedNodeText(node, "updated"))
 		}
-		articles = append(articles, Article{Title: title, URL: link, Source: source.Name, FeedURL: source.URL, Published: date, Description: safeDescription(description), IsVideo: isVideo(title, link, description, false)})
+		articles = append(articles, Article{Title: title, URL: link, Source: source.Name, FeedURL: source.URL, Published: date, Description: safeDescription(description), Category: articleCategory(title, link, description, false)})
 	})
 	return dedupeArticles(articles)
 }
@@ -538,78 +615,6 @@ func decodeFeed(payload []byte) (feedDocument, error) {
 		return feedDocument{}, err
 	}
 	return tolerant, nil
-}
-
-func (a *App) fetchJobs(ctx context.Context, source FeedSource) ([]Article, error) {
-	endpoint := source.URL
-	if strings.Contains(strings.ToLower(source.URL), "isecjobs") || strings.Contains(strings.ToLower(source.Name), "isecjobs") {
-		endpoint = "https://foorilla.com/hiring/jobs/"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "rssinfosec/1.0 (+https://localhost)")
-	if strings.Contains(endpoint, "foorilla.com") {
-		req.Header.Set("HX-Request", "true")
-		req.Header.Set("X-Requested-With", "XMLHttpRequest")
-		req.Header.Set("Referer", "https://foorilla.com/hiring/")
-	}
-	response, err := a.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s returned HTTP %d", endpoint, response.StatusCode)
-	}
-	document, err := htmlparser.Parse(response.Body)
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", endpoint, err)
-	}
-	return parseJobHTML(document, source, endpoint), nil
-}
-
-func parseJobHTML(document *htmlparser.Node, source FeedSource, endpoint string) []Article {
-	baseURL, _ := neturl.Parse(endpoint)
-	var articles []Article
-	seen := make(map[string]bool)
-	walkHTML(document, func(node *htmlparser.Node) {
-		if node.Type != htmlparser.ElementNode || node.Data != "a" {
-			return
-		}
-		href := attribute(node, "href")
-		if strings.Contains(endpoint, "foorilla.com") && attribute(node, "data-action-id") == "hiring.job.open" {
-			href = attribute(node, "hx-get")
-		} else if !isExternalJobLink(endpoint, href) {
-			return
-		}
-		link, err := baseURL.Parse(href)
-		if err != nil || link.Path == "" {
-			return
-		}
-		if seen[link.String()] {
-			return
-		}
-		title := strings.TrimSpace(strings.TrimPrefix(clean(nodeText(node)), "Featured"))
-		if title == "" {
-			return
-		}
-		seen[link.String()] = true
-		articles = append(articles, Article{
-			Title: title, URL: link.String(), Source: source.Name, FeedURL: source.URL, Published: time.Now(),
-			Description: safeDescription("Job advertisement from " + source.Name), IsJob: true,
-		})
-	})
-	return articles
-}
-
-func isExternalJobLink(endpoint, href string) bool {
-	value := strings.ToLower(endpoint + " " + href)
-	if strings.Contains(value, "infostud.com") {
-		return strings.Contains(value, "/posao/")
-	}
-	return false
 }
 
 func walkHTML(node *htmlparser.Node, visit func(*htmlparser.Node)) {
@@ -650,6 +655,13 @@ func isVideo(title, url, description string, videoLink bool) bool {
 		return true
 	}
 	return videoLink
+}
+
+func articleCategory(title, url, description string, videoLink bool) ArticleCategory {
+	if isVideo(title, url, description, videoLink) {
+		return VideoCategory
+	}
+	return NewsCategory
 }
 
 func isJobsFeed(source FeedSource) bool {
@@ -702,12 +714,12 @@ func limitArticles(articles []Article, limit int) []Article {
 
 func pageSections(articles []Article) (jobs, newest, videos []Article) {
 	for _, article := range articles {
-		if article.IsJob {
+		if article.Category == JobCategory {
 			jobs = append(jobs, article)
 		} else {
 			newest = append(newest, article)
 		}
-		if article.IsVideo {
+		if article.Category == VideoCategory {
 			videos = append(videos, article)
 		}
 	}
