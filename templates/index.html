@@ -1,14 +1,81 @@
 {{define "index.html"}}
 <!doctype html>
 <html lang="en">
+
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>RSS / INFOSEC</title><link rel="stylesheet" href="/static/style.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Signal desk</title>
+    <link rel="stylesheet" href="/static/style.css">
 </head>
+
 <body>
-  <header class="masthead"><div class="eyebrow">Signal desk · information security</div><div class="topline"><h1>RSS<span>/</span>INFOSEC</h1><form action="/refresh" method="post"><button type="submit" class="refresh">↻ <span>Refresh feeds</span></button></form></div><p class="dek">A live reading room for the people who watch what breaks next.</p></header>
-  <main><section class="status"><div><strong>{{len .Articles}}</strong> stories in view <i></i> <strong>{{.Sources}}</strong> sources</div><div class="updated">{{if .Updated}}Updated {{.Updated.Format "15:04:05"}}{{else}}Connecting to sources{{end}}</div></section>
-    <section class="feed-grid">{{range .Articles}}<article class="story"><div class="story-meta"><span>{{.Source}}</span><time datetime="{{.Published.Format "2006-01-02T15:04:05Z07:00"}}">{{relativeTime .Published}}</time></div><h2><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Title}}</a></h2>{{if .Description}}<p>{{.Description}}</p>{{end}}<a class="read" href="{{.URL}}" target="_blank" rel="noreferrer">Read source <span>↗</span></a></article>{{else}}<div class="empty"><span>◎</span><h2>No stories yet.</h2><p>The feed desk is waiting for a response. Try refreshing in a moment.</p></div>{{end}}</section>
-  </main><footer><span>RSS/INFOSEC</span><span>Built for signal, not noise.</span></footer>
-</body></html>
+    <header class="masthead">
+        <div class="eyebrow">Signal desk · information security</div>
+        <div class="topline">
+            <h1>INFOSEC<span>/</span>NEWS</h1>
+            <form action="/refresh" method="post"><button type="submit" class="refresh">↻ <span>Refresh
+                        feeds</span></button></form>
+        </div>
+    </header>
+    <main>
+        <section class="status">
+            <div><strong data-visible-count>0</strong> of <strong>{{len .Articles}}</strong> stories <i></i> <strong>{{.Sources}}</strong> sources</div>
+            <div class="updated">{{if .Updated}}Updated {{.Updated.Format "15:04:05"}}{{else}}Connecting to
+                sources{{end}}</div>
+        </section>
+        <section class="columns">
+            <section class="column">
+                <header class="column-head"><h2>New stories</h2><span>{{len .New}}</span></header>
+                {{range .New}}{{template "story" .}}{{else}}<div class="empty"><span>◎</span><p>No new stories yet.</p></div>{{end}}
+                <div class="load-more-wrap"><button class="load-more" type="button" data-load-more>Load more articles</button></div>
+            </section>
+            <section class="column">
+                <header class="column-head"><h2>Videos</h2><span>{{len .Videos}}</span></header>
+                {{range .Videos}}{{template "story" .}}{{else}}<div class="empty"><span>◎</span><p>No videos found yet.</p></div>{{end}}
+                <div class="load-more-wrap"><button class="load-more" type="button" data-load-more>Load more articles</button></div>
+            </section>
+            <section class="column">
+                <header class="column-head"><h2>Jobs</h2><span>{{len .Jobs}}</span></header>
+                {{range .Jobs}}{{template "story" .}}{{else}}<div class="empty"><span>◎</span><p>No jobs found yet.</p></div>{{end}}
+                <div class="load-more-wrap"><button class="load-more" type="button" data-load-more>Load more articles</button></div>
+            </section>
+        </section>
+    </main>
+    <footer><span>INFOSEC/NEWS</span></footer>
+    <script>
+        (() => {
+            const visibleCount = document.querySelector('[data-visible-count]');
+            const batchSize = 20;
+            let totalVisible = 0;
+
+            const updateVisibleCount = () => {
+                visibleCount.textContent = totalVisible;
+            };
+
+            document.querySelectorAll('.column').forEach((column) => {
+                const stories = [...column.querySelectorAll('.story')];
+                const button = column.querySelector('[data-load-more]');
+                let visible = batchSize;
+                const render = () => {
+                    stories.forEach((story, index) => { story.hidden = index >= visible; });
+                    button.hidden = visible >= stories.length;
+                    totalVisible = [...document.querySelectorAll('.story:not([hidden])')].length;
+                    updateVisibleCount();
+                };
+                button.addEventListener('click', () => { visible += batchSize; render(); });
+                render();
+            });
+        })();
+    </script>
+</body>
+
+</html>
 {{end}}
+
+{{define "story"}}<article class="story">
+    <div class="story-meta"><span>{{.Source}}</span><time datetime="{{.Published.Format "2006-01-02T15:04:05Z07:00"}}">{{relativeTime .Published}}</time></div>
+    <h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Title}}</a></h3>
+    {{if .Description}}<p>{{.Description}}</p>{{end}}
+    <a class="read" href="{{.URL}}" target="_blank" rel="noreferrer">Source <span>↗</span></a>
+</article>{{end}}
